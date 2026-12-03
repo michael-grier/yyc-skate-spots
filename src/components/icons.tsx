@@ -298,6 +298,25 @@ export function LockIcon({ size = 24, color }: IconProps) {
   );
 }
 
+/** Something waiting on someone else, such as an edit waiting for review. */
+export function ClockIcon({ size = 24, color }: IconProps) {
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth={2.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <Circle cx={12} cy={12} r={8.5} />
+      <Path d="M12 7.5V12l3 2" />
+    </Svg>
+  );
+}
+
 /** Marks a spot whose owner has tagged it as needing work. Tilted 45° to echo the board mark. */
 export function HammerIcon({ size = 24, color }: IconProps) {
   return (

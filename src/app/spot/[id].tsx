@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   BackIcon,
+  ClockIcon,
   HammerIcon,
   LockIcon,
   MoreIcon,
@@ -131,6 +132,7 @@ export default function SpotDetailScreen() {
   const setAdminPhotoPermission = useMutation(api.spots.setAdminPhotoPermission);
   const makePublic = useMutation(api.spots.makePublic);
   const setNeedsWork = useMutation(api.spots.setNeedsWork);
+  const discardEdit = useMutation(api.spots.discardEdit);
   const { runGated, standardsSheet, ready: gateReady, isBanned } = useContributionGate();
   const [publishing, setPublishing] = useState(false);
   const unreadPhotoSpotId =
@@ -347,6 +349,25 @@ export default function SpotDetailScreen() {
     );
   }
 
+  function confirmDiscardEdit() {
+    Alert.alert(
+      "Discard your edit?",
+      "Your spot stays as it is now, and your changes are deleted.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            void discardEdit({ spotId }).catch(() =>
+              Alert.alert("Couldn't discard the edit", "Check your connection and try again."),
+            );
+          },
+        },
+      ],
+    );
+  }
+
   async function publish() {
     setPublishing(true);
     try {
@@ -440,6 +461,37 @@ export default function SpotDetailScreen() {
               />
             </Card>
           ) : null}
+          {spot.pendingEdit?.status === "sent_back" && spot.pendingEdit.feedback ? (
+            <Card className="mt-4 border-bust-medium/30 p-4">
+              <Text className="font-sans-medium text-[11px] text-bust-medium">EDIT SENT BACK</Text>
+              <Text className="mt-1.5 font-sans text-[13px] leading-relaxed text-mute">
+                Your edit wasn’t approved yet. Your spot is still live as before. YYC Skate Spots
+                said:
+              </Text>
+              <View className="mt-2 border-l-2 border-white/20 pl-3">
+                <Text className="font-sans text-[15px] leading-relaxed text-ink">
+                  {spot.pendingEdit.feedback.message}
+                </Text>
+              </View>
+              <Text className="mt-3 font-sans text-[12px] leading-relaxed text-mute">
+                No strike was added.
+              </Text>
+              <Button
+                label="Revise edit"
+                className="mt-4"
+                onPress={() => router.push({ pathname: "/spot/edit/[id]", params: { id: spotId } })}
+              />
+              <Pressable
+                accessibilityRole="button"
+                onPress={confirmDiscardEdit}
+                className="mt-1 py-2.5 active:opacity-80"
+              >
+                <Text className="text-center font-sans-semibold text-[14px] text-bust-high">
+                  Discard edit
+                </Text>
+              </Pressable>
+            </Card>
+          ) : null}
           {spot.isPrivate ? (
             <Card className="mt-4 p-4">
               <View className="flex-row items-center gap-2">
@@ -500,6 +552,19 @@ export default function SpotDetailScreen() {
             <RowCard
               label="YOUR SPOT"
               rows={[
+                // Nothing to do while it waits, so it stays a quiet row; a sent-back edit gets
+                // the card above instead.
+                spot.pendingEdit?.status === "pending" && {
+                  icon: <ClockIcon size={13} color={colors.bust.medium} />,
+                  title: "Edit waiting for review",
+                  body: "Everyone sees the current version until it’s approved.",
+                  action: {
+                    label: "View",
+                    accessibilityLabel: "View your edit",
+                    onPress: () =>
+                      router.push({ pathname: "/spot/edit/[id]", params: { id: spotId } }),
+                  },
+                },
                 fixedRow,
                 spot.needsWork &&
                   (spot.pendingFix
