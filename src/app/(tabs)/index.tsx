@@ -87,12 +87,17 @@ function MapContent() {
   // undefined while the first result is in flight; the map renders empty
   // behind a loading pill.
   const spotsResult = useQuery(api.spots.list);
-  const loading = spotsResult === undefined;
   const allSpots = spotsResult ?? NO_SPOTS;
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const { isSignedIn } = useAuth();
+  // The map keeps its state through a sign-out, and favourites need an account.
+  if (filters.favorites && !isSignedIn) {
+    setFilters({ ...filters, favorites: false });
+  }
   // Only loaded while the filter is on, so browsing the map costs no extra reads.
   const favorites = useQuery(api.favorites.list, filters.favorites ? {} : "skip");
+  // Until the favourites arrive, the filter would read as "No spots match".
+  const loading = spotsResult === undefined || (filters.favorites && favorites === undefined);
   const favoriteIds = useMemo(
     () => new Set<string>(favorites?.map((spot) => spot._id)),
     [favorites],
