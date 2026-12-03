@@ -349,14 +349,14 @@ export default function SpotDetailScreen() {
     );
   }
 
-  function confirmDiscardEdit() {
+  function confirmDiscardEdit(verb: "Discard" | "Withdraw") {
     Alert.alert(
-      "Discard your edit?",
+      `${verb} your edit?`,
       "Your spot stays as it is now, and your changes are deleted.",
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Discard",
+          text: verb,
           style: "destructive",
           onPress: () => {
             void discardEdit({ spotId }).catch(() =>
@@ -483,7 +483,7 @@ export default function SpotDetailScreen() {
               />
               <Pressable
                 accessibilityRole="button"
-                onPress={confirmDiscardEdit}
+                onPress={() => confirmDiscardEdit("Discard")}
                 className="mt-1 py-2.5 active:opacity-80"
               >
                 <Text className="text-center font-sans-semibold text-[14px] text-bust-high">
@@ -558,12 +558,19 @@ export default function SpotDetailScreen() {
                   icon: <ClockIcon size={13} color={colors.bust.medium} />,
                   title: "Edit waiting for review",
                   body: "Everyone sees the current version until it’s approved.",
-                  action: {
-                    label: "View",
-                    accessibilityLabel: "View your edit",
-                    onPress: () =>
-                      router.push({ pathname: "/spot/edit/[id]", params: { id: spotId } }),
-                  },
+                  // A banned owner can't open the editor, but can still take their edit back.
+                  action: isBanned
+                    ? {
+                        label: "Withdraw",
+                        accessibilityLabel: "Withdraw your edit",
+                        onPress: () => confirmDiscardEdit("Withdraw"),
+                      }
+                    : {
+                        label: "View",
+                        accessibilityLabel: "View your edit",
+                        onPress: () =>
+                          router.push({ pathname: "/spot/edit/[id]", params: { id: spotId } }),
+                      },
                 },
                 fixedRow,
                 spot.needsWork &&
