@@ -118,6 +118,26 @@ describe("PhotoCarousel gallery", () => {
     );
   });
 
+  test("hides the page dots while a credited fix photo is showing", async () => {
+    await render(
+      <PhotoCarousel
+        urls={["https://example.com/one.jpg", "https://example.com/fix.jpg"]}
+        spotName="Chinatown 12 Stair"
+        variant="gallery"
+        credit={{ fromIndex: 1, label: "Fixed up by Skater 123456", date: "Dec 2026" }}
+      />,
+    );
+    expect(screen.getByTestId("photo-dot-0")).toBeOnTheScreen();
+
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Open Chinatown 12 Stair, photo 1 of 2" }),
+    );
+    await act(() => lastViewerProps().onIndexChange(1));
+    await act(() => lastViewerProps().onClose());
+
+    expect(screen.queryByTestId("photo-dot-0")).toBeNull();
+  });
+
   test("keeps the compact admin carousel non-interactive", async () => {
     await render(
       <PhotoCarousel urls={["https://example.com/one.jpg"]} spotName="Chinatown 12 Stair" />,
