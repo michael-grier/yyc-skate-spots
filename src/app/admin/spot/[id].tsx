@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { describesWork } from "@convex/needsWork";
 import type { SpotEditChange } from "@convex/spotEditChanges";
 
 import {
@@ -162,6 +163,15 @@ export default function AdminSpotReviewScreen() {
 
   function confirmApproveEdit() {
     if (!spot) return;
+    const edit = spot.pendingEdit;
+    // The server refuses this too, but production hides its reason.
+    if (spot.needsWork && edit && !describesWork(edit.notes, edit.photoUrls.length)) {
+      Alert.alert(
+        "This edit can't go live",
+        "The spot is tagged as needing work, and this edit drops the notes and photos that show it. Send it back instead.",
+      );
+      return;
+    }
     Alert.alert(
       "Put this edit live?",
       "Everyone sees the changes, and the contributor gets an update. Open reports stay open.",
