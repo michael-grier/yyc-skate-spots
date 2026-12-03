@@ -282,6 +282,9 @@ export const getSpot = query({
         ),
         addedPhotoCount: edit.photoIds.filter((id) => !spot.photoIds.includes(id)).length,
         removedPhotoCount: spot.photoIds.filter((id) => !edit.photoIds.includes(id)).length,
+        // approveEdit refuses these; the screen says why, since production hides the reason.
+        dropsWorkDetails:
+          spot.needsWork === true && !describesWork(edit.notes, edit.photoIds.length),
       },
       // A pending fix needs a decision; an approved one is public, so admins can still take it down.
       approvedFix:
