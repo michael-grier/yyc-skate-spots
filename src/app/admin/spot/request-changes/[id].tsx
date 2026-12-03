@@ -104,7 +104,7 @@ export default function AdminRequestChangesScreen() {
           </Card>
           <Button
             label="Back to review queue"
-            onPress={() => router.replace("/admin")}
+            onPress={() => router.dismissTo("/admin")}
             className="mt-4"
           />
         </View>
