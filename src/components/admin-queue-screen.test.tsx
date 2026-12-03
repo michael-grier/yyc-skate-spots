@@ -55,11 +55,11 @@ test("counts and lists only spots eligible for admin photos", async () => {
   expect(screen.queryByText("Private permission")).toBeNull();
 });
 
-test("gives a spot's photo native dimensions so it shows in its queue card", async () => {
+test("sizes a spot's photo to fill its queue card frame", async () => {
   await render(<AdminQueueScreen />);
   await fireEvent.press(screen.getByText("All 2"));
   // Inspect the Expo Image boundary because the mock cannot reproduce native layout.
   const photo = screen.getByTestId("queue-photo");
   expect(photo.props.source).toEqual({ uri: "https://example.com/spot.jpg" });
-  expect(StyleSheet.flatten(photo.props.style)).toMatchObject({ width: 112, height: 112 });
+  expect(StyleSheet.flatten(photo.props.style)).toMatchObject({ width: "100%", height: "100%" });
 });

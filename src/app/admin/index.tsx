@@ -72,19 +72,19 @@ function QueueSpotCard({ spot, onPress }: { spot: QueueSpot; onPress: () => void
       className="mb-3 active:opacity-90"
     >
       <Card className="flex-row overflow-hidden p-0">
-        {spot.previewPhotoUrl ? (
-          <Image
-            source={{ uri: spot.previewPhotoUrl }}
-            contentFit="cover"
-            accessibilityLabel={`${spot.name} preview`}
-            // Expo Image has no NativeWind mapping; className would leave it with no size.
-            style={{ width: 112, height: 112 }}
-          />
-        ) : (
-          <View className="h-28 w-28 items-center justify-center bg-white/5">
+        <View className="h-28 w-28 items-center justify-center bg-white/5">
+          {spot.previewPhotoUrl ? (
+            <Image
+              source={{ uri: spot.previewPhotoUrl }}
+              contentFit="cover"
+              accessibilityLabel={`${spot.name} preview`}
+              // Expo Image has no NativeWind mapping, so it fills the frame through style instead.
+              style={{ width: "100%", height: "100%" }}
+            />
+          ) : (
             <BoardMark size={38} color={colors.mute} />
-          </View>
-        )}
+          )}
+        </View>
         <View className="flex-1 justify-center px-4 py-3">
           <View className="mb-2 flex-row items-center gap-2">
             <View className="h-2 w-2 rounded-full" style={{ backgroundColor: reviewColor(spot) }} />
