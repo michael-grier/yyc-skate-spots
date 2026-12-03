@@ -78,7 +78,7 @@ describe("display names", () => {
 
   test("anonymous names are stable, distinct, and valid display names", () => {
     const name = anonymousDisplayName("clerk|alice");
-    expect(name).toMatch(/^Anonymous Skater \d{6}$/);
+    expect(name).toMatch(/^Skater \d{6}$/);
     expect(anonymousDisplayName("clerk|alice")).toBe(name);
     expect(anonymousDisplayName("clerk|bob")).not.toBe(name);
     expect(displayNameError(name)).toBeNull();
