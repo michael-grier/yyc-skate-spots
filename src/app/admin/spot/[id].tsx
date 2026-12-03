@@ -5,6 +5,14 @@ import { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { SpotEditChange } from "@convex/spotEditChanges";
+
+import {
+  ChangeMark,
+  describeEditChanges,
+  EditVersionSwitch,
+  PinMoveMap,
+} from "@/components/admin-edit-review";
 import { EvidencePhotos } from "@/components/evidence-photos";
 import { BackIcon, HammerIcon } from "@/components/icons";
 import { PhotoCarousel } from "@/components/photo-carousel";
@@ -24,12 +32,15 @@ export default function AdminSpotReviewScreen() {
   const isAdmin = viewer?.isAdmin === true;
   const spot = useQuery(api.moderation.getSpot, isAdmin ? { id } : "skip");
   const markMeetsStandards = useMutation(api.moderation.markMeetsStandards);
+  const approveEdit = useMutation(api.moderation.approveEdit);
   const acceptFix = useMutation(api.spotWork.accept);
   const rejectFix = useMutation(api.spotWork.reject);
   const removeApprovedFix = useMutation(api.spotWork.removeApproved);
   const banContributor = useMutation(api.moderation.banContributor);
   const unbanContributor = useMutation(api.moderation.unbanContributor);
   const [working, setWorking] = useState(false);
+  // Opens on the proposed edit, which is what needs the decision.
+  const [showLive, setShowLive] = useState(false);
 
   const backButton = (
     <Pressable
@@ -112,11 +123,16 @@ export default function AdminSpotReviewScreen() {
         ? ""
         : ` and clear ${spot.reports.length} report${spot.reports.length === 1 ? "" : "s"}`;
     const publishing = !spot.isLive;
+    const editWaiting = spot.pendingEdit?.status === "pending";
+    // Reports are about what's public now, so show that while the admin decides.
+    if (editWaiting) setShowLive(true);
     Alert.alert(
       publishing ? "Publish this spot?" : "Mark as meeting standards?",
       publishing
         ? `It goes on the map for everyone${reportText}.`
-        : `This will finish the review${reportText}.`,
+        : editWaiting
+          ? `This clears ${spot.reports.length} report${spot.reports.length === 1 ? "" : "s"}. The live version stays as it is, and the edit keeps waiting for review.`
+          : `This will finish the review${reportText}.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -134,6 +150,37 @@ export default function AdminSpotReviewScreen() {
               Alert.alert(
                 "Couldn't finish review",
                 "The spot may have changed while you were looking at it. Check it again, then retry.",
+              );
+              setWorking(false);
+            }
+          },
+        },
+      ],
+    );
+  }
+
+  function confirmApproveEdit() {
+    if (!spot) return;
+    Alert.alert(
+      "Put this edit live?",
+      "Everyone sees the changes, and the contributor gets an update. Open reports stay open.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Approve",
+          onPress: async () => {
+            setWorking(true);
+            try {
+              await approveEdit({
+                spotId: spot._id,
+                expectedReviewVersion: spot.review.reviewVersion,
+              });
+              router.back();
+            } catch {
+              // Production hides the server's reason, which may be a stale-screen refusal.
+              Alert.alert(
+                "Couldn't approve the edit",
+                "The contributor may have changed it while you were looking. Check it again, then retry.",
               );
               setWorking(false);
             }
@@ -224,6 +271,14 @@ export default function AdminSpotReviewScreen() {
   // Only a spot that isn't live can go back to its owner; a live one is removed or kept.
   const canRequestChanges = !spot.isLive && !waitingOnContributor;
   const requested = spot.review.requestedChanges;
+  const edit = spot.pendingEdit;
+  const reviewingEdit = edit?.status === "pending";
+  // What the screen shows: the proposed edit, unless the admin flipped to the live spot.
+  const proposed = reviewingEdit && !showLive ? edit : null;
+  const shown = proposed ?? spot;
+  const changed = (...fields: SpotEditChange[]) =>
+    proposed !== null && fields.some((field) => proposed.changes.includes(field));
+  const versionRoute = { id: spot._id, version: String(spot.review.reviewVersion) };
 
   return (
     <View className="flex-1 bg-base">
@@ -232,8 +287,22 @@ export default function AdminSpotReviewScreen() {
       <ScrollView
         contentContainerStyle={{ paddingTop: insets.top, paddingBottom: insets.bottom + 32 }}
       >
-        <PhotoCarousel urls={spot.photoUrls} spotName={spot.name} />
+        <PhotoCarousel urls={shown.photoUrls} spotName={shown.name} />
         <View className="px-5">
+          {reviewingEdit ? (
+            <View className="mb-5">
+              <EditVersionSwitch showLive={showLive} onChange={setShowLive} />
+              <Text className="mt-2.5 px-1 font-sans text-[12px] leading-relaxed text-mute">
+                {proposed
+                  ? describeEditChanges(
+                      proposed.changes,
+                      { from: spot, to: proposed },
+                      { added: proposed.addedPhotoCount, removed: proposed.removedPhotoCount },
+                    )
+                  : "What everyone sees on the map right now."}
+              </Text>
+            </View>
+          ) : null}
           <View className="flex-row items-center gap-2">
             <View
               className="h-2 w-2 rounded-full"
@@ -244,7 +313,9 @@ export default function AdminSpotReviewScreen() {
                     ? colors.bust.high
                     : spot.review.needsReview || spot.workSubmission
                       ? colors.bust.medium
-                      : colors.bust.low,
+                      : edit?.status === "sent_back"
+                        ? colors.mute
+                        : colors.bust.low,
               }}
             />
             <Text className="font-sans-semibold text-[11px] text-mute">
@@ -252,28 +323,38 @@ export default function AdminSpotReviewScreen() {
                 ? "WAITING ON CONTRIBUTOR"
                 : spot.reports.length > 0
                   ? `${spot.reports.length} OPEN REPORT${spot.reports.length === 1 ? "" : "S"}`
-                  : spot.review.needsReview
-                    ? spot.review.attentionReason === "resubmitted"
-                      ? "RESUBMITTED · NEEDS REVIEW"
-                      : spot.review.attentionReason === "edited"
-                        ? "EDITED · NEEDS REVIEW"
-                        : "NEW · NEEDS REVIEW"
-                    : spot.workSubmission
-                      ? "WORK SUBMITTED"
-                      : "REVIEWED"}
+                  : reviewingEdit
+                    ? "EDIT · NEEDS REVIEW"
+                    : spot.review.needsReview
+                      ? spot.review.attentionReason === "resubmitted"
+                        ? "RESUBMITTED · NEEDS REVIEW"
+                        : spot.review.attentionReason === "edited"
+                          ? "EDITED · NEEDS REVIEW"
+                          : "NEW · NEEDS REVIEW"
+                      : spot.workSubmission
+                        ? "WORK SUBMITTED"
+                        : edit?.status === "sent_back"
+                          ? "EDIT SENT BACK · WAITING ON CONTRIBUTOR"
+                          : "REVIEWED"}
             </Text>
           </View>
-          <Text className="mt-2 font-sans-semibold text-[26px] tracking-tight text-ink">
-            {spot.name}
-          </Text>
-          <Text className="mt-1 font-sans text-[13px] text-mute">
-            {formatSpotTypes(spot.types)} · {BUST_FACTOR_LABELS[spot.bustFactor]} bust
-            {spot.surface ? ` · ${SURFACE_LABELS[spot.surface]} surface` : ""}
-          </Text>
-          <Text className="mt-1 font-sans text-[12px] text-mute">
-            {spot.latitude.toFixed(5)}, {spot.longitude.toFixed(5)} · Added{" "}
-            {formatMonthYear(spot._creationTime)}
-          </Text>
+          <ChangeMark changed={changed("name")} className="mt-2">
+            <Text className="font-sans-semibold text-[26px] tracking-tight text-ink">
+              {shown.name}
+            </Text>
+          </ChangeMark>
+          <ChangeMark changed={changed("types", "bustFactor", "surface")} className="mt-1">
+            <Text className="font-sans text-[13px] text-mute">
+              {formatSpotTypes(shown.types)} · {BUST_FACTOR_LABELS[shown.bustFactor]} bust
+              {shown.surface ? ` · ${SURFACE_LABELS[shown.surface]} surface` : ""}
+            </Text>
+          </ChangeMark>
+          <ChangeMark changed={changed("location")} className="mt-1">
+            <Text className="font-sans text-[12px] text-mute">
+              {shown.latitude.toFixed(5)}, {shown.longitude.toFixed(5)} · Added{" "}
+              {formatMonthYear(spot._creationTime)}
+            </Text>
+          </ChangeMark>
           {/* The standards remove unskateable spots, so a consented fixer-upper must be visible here. */}
           {spot.needsWork ? (
             <View className="mt-2 flex-row items-center gap-1.5">
@@ -283,10 +364,74 @@ export default function AdminSpotReviewScreen() {
               </Text>
             </View>
           ) : null}
-          {spot.notes ? (
-            <Text className="mt-4 font-sans text-[14px] leading-relaxed text-ink/90">
-              {spot.notes}
-            </Text>
+          {shown.notes ? (
+            <ChangeMark changed={changed("notes")} className="mt-4">
+              <Text className="font-sans text-[14px] leading-relaxed text-ink/90">
+                {shown.notes}
+              </Text>
+            </ChangeMark>
+          ) : changed("notes") ? (
+            <ChangeMark changed className="mt-4">
+              <Text className="font-sans text-[14px] text-mute">Notes removed</Text>
+            </ChangeMark>
+          ) : null}
+          {proposed && changed("location") ? (
+            <ChangeMark changed className="mt-4">
+              <PinMoveMap from={spot} to={proposed} />
+            </ChangeMark>
+          ) : null}
+          {reviewingEdit && (edit.ownerNote || edit.feedback) ? (
+            <>
+              <Text className="mt-7 mb-2 px-1 font-sans-medium text-[11px] text-mute">
+                {edit.feedback ? "EDIT REVISED" : "CONTRIBUTOR’S NOTE"}
+              </Text>
+              <Card className="border-bust-medium/30 p-4">
+                {edit.feedback ? (
+                  <>
+                    <Text className="font-sans-medium text-[11px] text-mute">
+                      YOU ASKED · {formatMonthYear(edit.feedback.at)}
+                    </Text>
+                    <View className="mt-1.5 mb-4 border-l-2 border-white/20 pl-3">
+                      <Text className="font-sans text-[14px] leading-relaxed text-ink">
+                        {edit.feedback.message}
+                      </Text>
+                    </View>
+                    <Text className="font-sans-medium text-[11px] text-mute">
+                      CONTRIBUTOR’S NOTE
+                    </Text>
+                  </>
+                ) : null}
+                <Text
+                  className={
+                    edit.ownerNote
+                      ? "mt-1.5 font-sans text-[14px] leading-relaxed text-ink"
+                      : "mt-1.5 font-sans text-[13px] text-mute"
+                  }
+                >
+                  {edit.ownerNote ?? "They revised it without a note."}
+                </Text>
+              </Card>
+            </>
+          ) : null}
+          {edit?.status === "sent_back" && edit.feedback ? (
+            <>
+              <Text className="mt-7 mb-2 px-1 font-sans-medium text-[11px] text-mute">
+                EDIT SENT BACK
+              </Text>
+              <Card className="p-4">
+                <Text className="font-sans-medium text-[11px] text-mute">
+                  YOU ASKED · {formatMonthYear(edit.feedback.at)}
+                </Text>
+                <View className="mt-1.5 border-l-2 border-white/20 pl-3">
+                  <Text className="font-sans text-[14px] leading-relaxed text-ink">
+                    {edit.feedback.message}
+                  </Text>
+                </View>
+                <Text className="mt-3 font-sans text-[12px] leading-relaxed text-mute">
+                  Waiting for the contributor to revise or discard it. The live version stays up.
+                </Text>
+              </Card>
+            </>
           ) : null}
 
           {requested ? (
@@ -440,9 +585,11 @@ export default function AdminSpotReviewScreen() {
             <Card className="p-4">
               <Text className="font-sans-semibold text-[14px] text-ink">No user reports</Text>
               <Text className="mt-1 font-sans text-[12px] leading-relaxed text-mute">
-                {spot.review.needsReview
-                  ? "This spot is in the proactive queue because it is new or was edited."
-                  : "This version already passed review."}
+                {reviewingEdit
+                  ? "It’s in the queue because its contributor proposed an edit."
+                  : spot.review.needsReview
+                    ? "This spot is in the proactive queue because it is new or was edited."
+                    : "This version already passed review."}
               </Text>
             </Card>
           )}
@@ -477,58 +624,107 @@ export default function AdminSpotReviewScreen() {
           <Text className="mt-7 mb-2 px-1 font-sans-medium text-[11px] text-mute">DECISION</Text>
           {/* A reviewed spot, such as one just fixed up, has nothing left to approve, but an
               admin can still remove it. Reports put a spot back in review. */}
-          <Card className="p-4">
-            <Text className="font-sans-semibold text-[15px] text-ink">
-              {waitingOnContributor
-                ? "Waiting on the contributor"
-                : spot.review.needsReview
-                  ? "Finish this review"
-                  : "Already reviewed"}
-            </Text>
-            <Text className="mt-1 font-sans text-[12px] leading-relaxed text-mute">
-              {waitingOnContributor
-                ? "It stays hidden until they resubmit, and no strike was added. Removal deletes the spot."
-                : spot.review.needsReview
-                  ? canRequestChanges
-                    ? "Publish puts it on the map. Request changes sends it back with your message and no strike. Removal deletes the spot."
-                    : "Approving keeps the current version live and clears its reports. Removal deletes the spot."
-                  : "This version passed review. Removal deletes the spot."}{" "}
-              Dead-spot removal does not add a contributor strike.
-            </Text>
-            {spot.review.needsReview && !waitingOnContributor ? (
+          {reviewingEdit ? (
+            <Card className="p-4">
+              <Text className="font-sans-semibold text-[15px] text-ink">Review this edit</Text>
+              <Text className="mt-1 font-sans text-[12px] leading-relaxed text-mute">
+                Approving puts the changes live. Sending it back keeps the current version live,
+                with your message and no strike.
+                {spot.reports.length > 0
+                  ? " Meets standards clears the reports and leaves the edit waiting."
+                  : ""}{" "}
+                Removal deletes the spot.
+              </Text>
               <Button
-                label={working ? "Working…" : spot.isLive ? "Meets standards" : "Publish"}
-                onPress={confirmApproval}
+                label={working ? "Working…" : "Approve edit"}
+                onPress={confirmApproveEdit}
                 disabled={working}
                 className="mt-4"
               />
-            ) : null}
-            {canRequestChanges ? (
               <Button
-                label="Request changes"
+                label="Send edit back"
                 disabled={working}
                 onPress={() =>
                   router.push({
                     pathname: "/admin/spot/request-changes/[id]",
-                    params: { id: spot._id, version: String(spot.review.reviewVersion) },
+                    params: { ...versionRoute, edit: "1" },
                   })
                 }
                 className="mt-2"
               />
-            ) : null}
-            <Button
-              label="Remove spot"
-              variant="danger"
-              disabled={working}
-              onPress={() =>
-                router.push({
-                  pathname: "/admin/spot/remove/[id]",
-                  params: { id: spot._id, version: String(spot.review.reviewVersion) },
-                })
-              }
-              className={spot.review.needsReview && !waitingOnContributor ? "mt-2" : "mt-4"}
-            />
-          </Card>
+              {/* Hidden when it would do nothing: a live spot with no reports. */}
+              {spot.reports.length > 0 ? (
+                <Button
+                  label="Meets standards"
+                  onPress={confirmApproval}
+                  disabled={working}
+                  className="mt-2"
+                />
+              ) : null}
+              <Button
+                label="Remove spot"
+                variant="danger"
+                disabled={working}
+                onPress={() =>
+                  router.push({ pathname: "/admin/spot/remove/[id]", params: versionRoute })
+                }
+                className="mt-2"
+              />
+            </Card>
+          ) : (
+            <Card className="p-4">
+              <Text className="font-sans-semibold text-[15px] text-ink">
+                {waitingOnContributor
+                  ? "Waiting on the contributor"
+                  : spot.review.needsReview
+                    ? "Finish this review"
+                    : "Already reviewed"}
+              </Text>
+              <Text className="mt-1 font-sans text-[12px] leading-relaxed text-mute">
+                {waitingOnContributor
+                  ? "It stays hidden until they resubmit, and no strike was added. Removal deletes the spot."
+                  : spot.review.needsReview
+                    ? canRequestChanges
+                      ? "Publish puts it on the map. Request changes sends it back with your message and no strike. Removal deletes the spot."
+                      : "Approving keeps the current version live and clears its reports. Removal deletes the spot."
+                    : "This version passed review. Removal deletes the spot."}{" "}
+                Dead-spot removal does not add a contributor strike.
+              </Text>
+              {spot.review.needsReview && !waitingOnContributor ? (
+                <Button
+                  label={working ? "Working…" : spot.isLive ? "Meets standards" : "Publish"}
+                  onPress={confirmApproval}
+                  disabled={working}
+                  className="mt-4"
+                />
+              ) : null}
+              {canRequestChanges ? (
+                <Button
+                  label="Request changes"
+                  disabled={working}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/admin/spot/request-changes/[id]",
+                      params: versionRoute,
+                    })
+                  }
+                  className="mt-2"
+                />
+              ) : null}
+              <Button
+                label="Remove spot"
+                variant="danger"
+                disabled={working}
+                onPress={() =>
+                  router.push({
+                    pathname: "/admin/spot/remove/[id]",
+                    params: versionRoute,
+                  })
+                }
+                className={spot.review.needsReview && !waitingOnContributor ? "mt-2" : "mt-4"}
+              />
+            </Card>
+          )}
 
           <Pressable
             accessibilityRole="link"
