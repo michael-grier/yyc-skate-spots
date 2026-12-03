@@ -314,12 +314,6 @@ export const mine = query({
       )
       .order("desc")
       .take(MAX_SPOTS_LISTED);
-    // At most one edit per spot, so this can't hold more rows than the spots above.
-    const edits = await ctx.db
-      .query("spotEdits")
-      .withIndex("by_createdBy", (q) => q.eq("createdBy", identity.tokenIdentifier))
-      .take(MAX_SPOTS_LISTED);
-    const editStatus = new Map(edits.map((edit) => [edit.spotId, edit.status]));
     const ownedSpots = await Promise.all(
       spots
         .filter((spot) => !spot.deletionRequested)
@@ -339,7 +333,7 @@ export const mine = query({
           latitude: spot.latitude,
           longitude: spot.longitude,
           adminPhotosUnseen: spot.adminPhotosUnseen ?? false,
-          editStatus: editStatus.get(spot._id) ?? null,
+          editStatus: (await spotEditFor(ctx, spot._id))?.status ?? null,
         })),
     );
     return [

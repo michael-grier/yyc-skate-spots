@@ -159,9 +159,7 @@ export default defineSchema({
     // The admin's last Send edit back message, kept through a revision so the next review
     // shows it beside the owner's note.
     feedback: v.optional(v.object({ message: v.string(), at: v.number() })),
-  })
-    .index("by_spotId", ["spotId"])
-    .index("by_createdBy", ["createdBy"]),
+  }).index("by_spotId", ["spotId"]),
 
   // Photos of a fix someone made to a tagged spot. A spot has at most one row: pending
   // until an admin decides, then kept (with acceptedAt) as the credit for the approved
