@@ -53,7 +53,7 @@ beforeEach(() => {
   mockSetDisplayName.mockReset().mockResolvedValue(null);
   mockQueryResults["profiles:me"] = {
     displayName: "Michael Grier",
-    anonymousName: "Anonymous Skater 123456",
+    anonymousName: "Skater 123456",
     hasChosenName: true,
   };
   mockDeleteAccount.mockResolvedValue({ status: "complete" });
