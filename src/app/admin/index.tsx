@@ -77,7 +77,8 @@ function QueueSpotCard({ spot, onPress }: { spot: QueueSpot; onPress: () => void
             source={{ uri: spot.previewPhotoUrl }}
             contentFit="cover"
             accessibilityLabel={`${spot.name} preview`}
-            className="h-28 w-28"
+            // Expo Image has no NativeWind mapping; className would leave it with no size.
+            style={{ width: 112, height: 112 }}
           />
         ) : (
           <View className="h-28 w-28 items-center justify-center bg-white/5">
