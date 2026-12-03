@@ -51,7 +51,24 @@ export const noticeKind = v.union(
   v.literal("report_kept"),
   v.literal("report_removed"),
   v.literal("spot_changes_requested"),
+  v.literal("edit_published"),
+  v.literal("edit_sent_back"),
 );
+
+// What an owner submits about a spot, shared by the live spot and a staged edit of it.
+export const spotContent = {
+  name: v.string(),
+  // Most real spots have more than one obstacle (a plaza with ledges and
+  // a stair set), so a spot carries every type that applies.
+  types: v.array(spotType),
+  bustFactor,
+  surface: v.optional(surface),
+  notes: v.optional(v.string()),
+  latitude: v.number(),
+  longitude: v.number(),
+  // Bounded by MAX_PHOTOS in convex/spots.ts, so an array is safe here.
+  photoIds: v.array(v.id("_storage")),
+};
 
 // Why a spot was last put in front of an admin, apart from any reports on it.
 export const submissionReason = v.union(
@@ -75,17 +92,7 @@ export default defineSchema({
   }).index("by_userIdentifier", ["userIdentifier"]),
 
   spots: defineTable({
-    name: v.string(),
-    // Most real spots have more than one obstacle (a plaza with ledges and
-    // a stair set), so a spot carries every type that applies.
-    types: v.array(spotType),
-    bustFactor,
-    surface: v.optional(surface),
-    notes: v.optional(v.string()),
-    latitude: v.number(),
-    longitude: v.number(),
-    // Bounded by MAX_PHOTOS in convex/spots.ts, so an array is safe here.
-    photoIds: v.array(v.id("_storage")),
+    ...spotContent,
     // Permission is owner-controlled; absent on older spots means no consent.
     allowAdminPhotos: v.optional(v.boolean()),
     adminPhotosAddedAt: v.optional(v.number()),
@@ -136,6 +143,23 @@ export default defineSchema({
     storageId: v.id("_storage"),
     spotId: v.id("spots"),
   }).index("by_storageId", ["storageId"]),
+
+  // An owner's edit to their live spot, waiting for review while the live spot stays as it is.
+  // At most one per spot. Its photos are claimed for the spot in spotPhotos alongside the live
+  // ones, and settings (privacy, admin-photo consent) apply to the live spot instead.
+  spotEdits: defineTable({
+    spotId: v.id("spots"),
+    // Always the spot's owner; indexed for the owner's spot list.
+    createdBy: v.string(),
+    ...spotContent,
+    // "sent_back" waits on the owner to revise or discard it.
+    status: v.union(v.literal("pending"), v.literal("sent_back")),
+    submittedAt: v.number(),
+    ownerNote: v.optional(v.string()),
+    // The admin's last Send edit back message, kept through a revision so the next review
+    // shows it beside the owner's note.
+    feedback: v.optional(v.object({ message: v.string(), at: v.number() })),
+  }).index("by_spotId", ["spotId"]),
 
   // Photos of a fix someone made to a tagged spot. A spot has at most one row: pending
   // until an admin decides, then kept (with acceptedAt) as the credit for the approved

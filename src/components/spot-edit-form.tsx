@@ -1,4 +1,5 @@
 import { MAX_OWNER_NOTE_LENGTH } from "@convex/constants";
+import { type SpotContent, spotEditChanges } from "@convex/spotEditChanges";
 import type { BottomSheetModal } from "@gorhom/bottom-sheet";
 import { useRouter } from "expo-router";
 import { useRef, useState } from "react";
@@ -44,9 +45,40 @@ type SpotEditFormProps = {
   onAcknowledgeStandards?: StandardsAcknowledge;
   privateQuota: PrivateSpotQuota | undefined;
   skipPhotoPermission?: boolean;
-  /** Set when an admin sent the spot back: their message, and the owner's note in reply. */
-  resubmission?: { message: string; note: string; onNoteChange: (note: string) => void };
+  /** Set when saving puts the spot or an edit of it in front of a reviewer. */
+  review?: SpotFormReview;
 };
+
+/** How a save reaches a reviewer, and the owner's note to them. */
+export type SpotFormReview = {
+  /** The top card's heading, such as CHANGES REQUESTED. */
+  heading: string;
+  /** The admin's words, quoted, when they sent the spot or edit back. */
+  message?: string;
+  /** Plain context instead, for a first edit to a live spot. */
+  context?: string;
+  note: string;
+  onNoteChange: (note: string) => void;
+  submitLabel: string;
+  /** A live spot's edit goes to review only when its content changed; settings save at once. */
+  liveContent?: SpotContent<string>;
+  /** Takes back an edit already waiting. */
+  withdraw?: { label: string; onPress: () => void };
+};
+
+function formContent(values: SpotFormValues): SpotContent<string> {
+  return {
+    name: values.name,
+    types: values.types,
+    bustFactor: values.bustFactor ?? "",
+    surface: values.surface ?? undefined,
+    notes: values.notes,
+    latitude: values.latitude ?? Number.NaN,
+    longitude: values.longitude ?? Number.NaN,
+    // A newly picked photo has no storage id yet, so its key never matches a live one.
+    photoIds: values.photos.map((photo) => photo.storageId ?? photo.key),
+  };
+}
 
 /** Other people's favourites of the spot vanish with it, so that is said before it happens. */
 function confirmGoingPrivate() {
@@ -153,7 +185,7 @@ export function SpotEditForm({
   onAcknowledgeStandards,
   privateQuota,
   skipPhotoPermission,
-  resubmission,
+  review,
 }: SpotEditFormProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -179,6 +211,12 @@ export function SpotEditForm({
     acknowledgeStandardsAndSave,
   } = useSpotForm(initialValues, onSave, onAcknowledgeStandards, skipPhotoPermission);
   const { confirmNotDuplicate, duplicateSheet } = useDuplicateCheck(spotId);
+  // A private spot is never reviewed, so there is no reviewer to read a note.
+  const goesToReview =
+    review !== undefined &&
+    values.visibility === "public" &&
+    (review.liveContent === undefined ||
+      spotEditChanges(review.liveContent, formContent(values)).length > 0);
 
   async function saveChanges() {
     const moved =
@@ -218,25 +256,38 @@ export function SpotEditForm({
           keyboardDismissMode="on-drag"
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
         >
-          {resubmission ? (
-            <Card className="mt-4 border-bust-medium/30 p-4">
-              <Text className="font-sans-medium text-[11px] text-bust-medium">
-                CHANGES REQUESTED
+          {/* Without an admin's message, the card only explains review, which a private spot skips. */}
+          {review && (review.message || values.visibility === "public") ? (
+            <Card className={review.message ? "mt-4 border-bust-medium/30 p-4" : "mt-4 p-4"}>
+              <Text
+                className={
+                  review.message
+                    ? "font-sans-medium text-[11px] text-bust-medium"
+                    : "font-sans-medium text-[11px] text-mute"
+                }
+              >
+                {review.heading}
               </Text>
-              <View className="mt-2 border-l-2 border-white/20 pl-3">
-                <Text className="font-sans text-[14px] leading-relaxed text-ink">
-                  {resubmission.message}
+              {review.message ? (
+                <View className="mt-2 border-l-2 border-white/20 pl-3">
+                  <Text className="font-sans text-[14px] leading-relaxed text-ink">
+                    {review.message}
+                  </Text>
+                </View>
+              ) : null}
+              {review.context ? (
+                <Text className="mt-1.5 font-sans text-[13px] leading-relaxed text-mute">
+                  {review.context}
                 </Text>
-              </View>
-              {/* A private spot isn't resubmitted, so there is no reviewer to read a note. */}
-              {values.visibility === "public" ? (
+              ) : null}
+              {goesToReview ? (
                 <>
                   <Text className="mt-4 mb-2 font-sans-medium text-[11px] text-mute">
                     NOTE FOR THE REVIEWER (OPTIONAL)
                   </Text>
                   <TextInput
-                    value={resubmission.note}
-                    onChangeText={resubmission.onNoteChange}
+                    value={review.note}
+                    onChangeText={review.onNoteChange}
                     maxLength={MAX_OWNER_NOTE_LENGTH}
                     placeholder="What you changed"
                     placeholderTextColor={colors.mute}
@@ -246,7 +297,7 @@ export function SpotEditForm({
                     className="min-h-[64px] rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 font-sans text-[14px] leading-relaxed text-ink"
                   />
                   <Text className="mt-1.5 text-right font-sans text-[11px] text-mute">
-                    {resubmission.note.length}/{MAX_OWNER_NOTE_LENGTH}
+                    {review.note.length}/{MAX_OWNER_NOTE_LENGTH}
                   </Text>
                 </>
               ) : null}
@@ -341,19 +392,23 @@ export function SpotEditForm({
             <StandardsLine onPress={() => standardsRef.current?.present()} />
           </View>
           <Button
-            label={
-              resubmission && values.visibility === "public"
-                ? saving
-                  ? "Resubmitting…"
-                  : "Resubmit for review"
-                : saving
-                  ? "Saving…"
-                  : "Save changes"
-            }
+            label={saving ? "Saving…" : goesToReview ? review.submitLabel : "Save changes"}
             variant="light"
             disabled={saving}
             onPress={() => void saveChanges()}
           />
+          {review?.withdraw ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={saving}
+              onPress={review.withdraw.onPress}
+              className="mt-1 py-2.5 active:opacity-80"
+            >
+              <Text className="text-center font-sans-semibold text-[14px] text-bust-high">
+                {review.withdraw.label}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </KeyboardAvoidingView>
 
