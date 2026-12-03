@@ -15,6 +15,8 @@ export type SpotFilters = {
   hasPhotos: boolean;
   /** true = only spots their owner has tagged as needing work; false = any. */
   needsWork: boolean;
+  /** true = only the signed-in user's favourites; false = any. */
+  favorites: boolean;
 };
 
 export const DEFAULT_FILTERS: SpotFilters = {
@@ -24,12 +26,14 @@ export const DEFAULT_FILTERS: SpotFilters = {
   bustFactors: [],
   hasPhotos: false,
   needsWork: false,
+  favorites: false,
 };
 
 /** Preset radii offered by the distance filter, in kilometres. */
 export const DISTANCE_PRESETS_KM = [1, 5, 10, 25] as const;
 
 type FilterableSpot = LatLng & {
+  _id: string;
   name: string;
   types: SpotType[];
   bustFactor: BustFactor;
@@ -41,6 +45,7 @@ export function applyFilters<T extends FilterableSpot>(
   spots: T[],
   filters: SpotFilters,
   userLocation: LatLng | null,
+  favoriteIds: ReadonlySet<string> = new Set(),
 ): T[] {
   const query = filters.query.trim().toLowerCase();
   return spots.filter((spot) => {
@@ -66,6 +71,9 @@ export function applyFilters<T extends FilterableSpot>(
     if (filters.needsWork && !spot.needsWork) {
       return false;
     }
+    if (filters.favorites && !favoriteIds.has(spot._id)) {
+      return false;
+    }
     return true;
   });
 }
@@ -78,6 +86,7 @@ export function countActiveFilters(filters: SpotFilters) {
     filters.bustFactors.length > 0,
     filters.hasPhotos,
     filters.needsWork,
+    filters.favorites,
   ].filter(Boolean).length;
 }
 

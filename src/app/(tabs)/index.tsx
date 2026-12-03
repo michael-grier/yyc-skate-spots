@@ -1,3 +1,4 @@
+import { useAuth } from "@clerk/expo";
 import type { BottomSheetModal } from "@gorhom/bottom-sheet";
 import { api } from "@convex/_generated/api";
 import { useQuery } from "convex/react";
@@ -89,6 +90,13 @@ function MapContent() {
   const loading = spotsResult === undefined;
   const allSpots = spotsResult ?? NO_SPOTS;
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const { isSignedIn } = useAuth();
+  // Only loaded while the filter is on, so browsing the map costs no extra reads.
+  const favorites = useQuery(api.favorites.list, filters.favorites ? {} : "skip");
+  const favoriteIds = useMemo(
+    () => new Set<string>(favorites?.map((spot) => spot._id)),
+    [favorites],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Suggestions stay open across the input blurring (tapping a row blurs it
   // first); they close on pick, on a map tap, or when the query is cleared.
@@ -107,7 +115,10 @@ function MapContent() {
   // Fits only include the user while they're in the city the map is locked to.
   const coordsInCity = coords && isInCalgary(coords) ? coords : null;
 
-  const spots = useMemo(() => applyFilters(allSpots, filters, coords), [allSpots, filters, coords]);
+  const spots = useMemo(
+    () => applyFilters(allSpots, filters, coords, favoriteIds),
+    [allSpots, filters, coords, favoriteIds],
+  );
   // The caller's private spots skip clustering so their lock ring stays visible
   // at every zoom; the allowance keeps them few enough to draw one by one.
   const privateSpots = useMemo(() => spots.filter((spot) => spot.isPrivate), [spots]);
@@ -398,6 +409,7 @@ function MapContent() {
         onChange={setFilters}
         resultCount={spots.length}
         hasLocation={coords !== null}
+        signedIn={isSignedIn === true}
         onRequestLocation={() => void locate()}
         onDone={() => sheetRef.current?.dismiss()}
       />

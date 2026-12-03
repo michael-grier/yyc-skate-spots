@@ -50,6 +50,11 @@ function activePills(filters: SpotFilters) {
       label: "Needs work",
       cleared: { ...filters, needsWork: false },
     },
+    filters.favorites && {
+      key: "favorites",
+      label: "Favourites",
+      cleared: { ...filters, favorites: false },
+    },
   ].filter((pill) => pill !== false);
 }
 
