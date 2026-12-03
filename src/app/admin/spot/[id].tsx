@@ -39,8 +39,9 @@ export default function AdminSpotReviewScreen() {
   const banContributor = useMutation(api.moderation.banContributor);
   const unbanContributor = useMutation(api.moderation.unbanContributor);
   const [working, setWorking] = useState(false);
-  // Opens on the proposed edit, which is what needs the decision.
-  const [showLive, setShowLive] = useState(false);
+  // Opens on the proposed edit, which is what needs the decision. Keyed to the submission the
+  // admin flipped away from, so a revision brings the screen back to the proposal.
+  const [liveFor, setLiveFor] = useState<number | null>(null);
 
   const backButton = (
     <Pressable
@@ -125,7 +126,7 @@ export default function AdminSpotReviewScreen() {
     const publishing = !spot.isLive;
     const editWaiting = spot.pendingEdit?.status === "pending";
     // Reports are about what's public now, so show that while the admin decides.
-    if (editWaiting) setShowLive(true);
+    if (editWaiting) setLiveFor(spot.pendingEdit?.submittedAt ?? null);
     Alert.alert(
       publishing ? "Publish this spot?" : "Mark as meeting standards?",
       publishing
@@ -273,6 +274,7 @@ export default function AdminSpotReviewScreen() {
   const requested = spot.review.requestedChanges;
   const edit = spot.pendingEdit;
   const reviewingEdit = edit?.status === "pending";
+  const showLive = liveFor !== null && liveFor === edit?.submittedAt;
   // What the screen shows: the proposed edit, unless the admin flipped to the live spot.
   const proposed = reviewingEdit && !showLive ? edit : null;
   const shown = proposed ?? spot;
@@ -291,7 +293,10 @@ export default function AdminSpotReviewScreen() {
         <View className="px-5">
           {reviewingEdit ? (
             <View className="mb-5">
-              <EditVersionSwitch showLive={showLive} onChange={setShowLive} />
+              <EditVersionSwitch
+                showLive={showLive}
+                onChange={(live) => setLiveFor(live ? (edit?.submittedAt ?? null) : null)}
+              />
               <Text className="mt-2.5 px-1 font-sans text-[12px] leading-relaxed text-mute">
                 {proposed
                   ? describeEditChanges(
