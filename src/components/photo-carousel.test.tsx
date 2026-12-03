@@ -135,7 +135,7 @@ describe("PhotoCarousel gallery", () => {
     await act(() => lastViewerProps().onIndexChange(1));
     await act(() => lastViewerProps().onClose());
 
-    expect(screen.queryByTestId("photo-dot-0")).toBeNull();
+    expect(screen.queryAllByTestId(/^photo-dot-/)).toHaveLength(0);
   });
 
   test("keeps the compact admin carousel non-interactive", async () => {
