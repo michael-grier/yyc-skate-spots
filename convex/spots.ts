@@ -17,12 +17,15 @@ import {
   recordNewSpotModeration,
   spotIsPublished,
   spotModerationFor,
+  syncReviewState,
 } from "./moderationModel";
 import { PRIVATE_SPOTS_PER_PUBLISHED, privateSpotAllowance } from "./privateSpots";
 import { describesWork } from "./needsWork";
 import { contributorName, type profileFor } from "./profileModel";
 import { clearSpotWork, spotWorkFor } from "./spotWorkModel";
-import { bustFactor, spotType, surface } from "./schema";
+import { spotEditChanges } from "./spotEditChanges";
+import { spotEditFor } from "./spotEditModel";
+import { spotContent } from "./schema";
 
 // Caps chosen so a spot document stays far under Convex's 1MB limit and
 // the add-spot form has concrete limits to enforce.
@@ -37,14 +40,7 @@ const FAVORITE_DELETE_BATCH_SIZE = 100;
 // Everything a submitter provides; ownership fields are always derived
 // server-side from the authenticated identity, never accepted as args.
 const spotFields = v.object({
-  name: v.string(),
-  types: v.array(spotType),
-  bustFactor,
-  surface: v.optional(surface),
-  notes: v.optional(v.string()),
-  latitude: v.number(),
-  longitude: v.number(),
-  photoIds: v.array(v.id("_storage")),
+  ...spotContent,
   allowAdminPhotos: v.optional(v.boolean()),
   // Optional so clients from before private spots keep submitting public ones.
   visibility: v.optional(v.union(v.literal("public"), v.literal("private"))),
@@ -212,6 +208,23 @@ export async function scheduleSpotDeletion(ctx: MutationCtx, spotId: Id<"spots">
   await ctx.scheduler.runAfter(0, internal.spots.removeFavoriteBatch, { spotId });
 }
 
+/**
+ * Drops a spot's staged edit and the photos only it used. Every path that removes a spot calls
+ * this before releasing the live photos, so no draft photo is left behind in storage.
+ * Returns whether there was an edit, so the caller knows to sync review state.
+ */
+export async function discardSpotEdit(ctx: MutationCtx, spot: Doc<"spots">) {
+  const edit = await spotEditFor(ctx, spot._id);
+  if (!edit) return false;
+  const live = new Set(spot.photoIds);
+  await releasePhotos(
+    ctx,
+    edit.photoIds.filter((photoId) => !live.has(photoId)),
+  );
+  await ctx.db.delete("spotEdits", edit._id);
+  return true;
+}
+
 /** The first owner photo, or for a spot with none, the first photo of its approved fix. */
 async function previewPhotoUrl(ctx: QueryCtx, spot: Doc<"spots">) {
   if (spot.photoIds.length > 0) return await ctx.storage.getUrl(spot.photoIds[0]);
@@ -301,6 +314,12 @@ export const mine = query({
       )
       .order("desc")
       .take(MAX_SPOTS_LISTED);
+    // At most one edit per spot, so this can't hold more rows than the spots above.
+    const edits = await ctx.db
+      .query("spotEdits")
+      .withIndex("by_createdBy", (q) => q.eq("createdBy", identity.tokenIdentifier))
+      .take(MAX_SPOTS_LISTED);
+    const editStatus = new Map(edits.map((edit) => [edit.spotId, edit.status]));
     const ownedSpots = await Promise.all(
       spots
         .filter((spot) => !spot.deletionRequested)
@@ -320,6 +339,7 @@ export const mine = query({
           latitude: spot.latitude,
           longitude: spot.longitude,
           adminPhotosUnseen: spot.adminPhotosUnseen ?? false,
+          editStatus: editStatus.get(spot._id) ?? null,
         })),
     );
     return [
@@ -422,6 +442,7 @@ export const get = query({
           ? ("mine" as const)
           : ("other" as const)
         : null;
+    const edit = isOwner ? await spotEditFor(ctx, spot._id) : null;
     const {
       photoIds,
       allowAdminPhotos,
@@ -455,6 +476,24 @@ export const get = query({
       changesRequested: needsChanges
         ? ((await spotModerationFor(ctx, spot._id))?.requestedChanges ?? null)
         : null,
+      // The owner's staged edit, for the status on the spot page and the editor's starting values.
+      pendingEdit: edit && {
+        status: edit.status,
+        feedback: edit.feedback ?? null,
+        ownerNote: edit.ownerNote ?? null,
+        name: edit.name,
+        types: edit.types,
+        bustFactor: edit.bustFactor,
+        surface: edit.surface,
+        notes: edit.notes,
+        latitude: edit.latitude,
+        longitude: edit.longitude,
+        photoIds: edit.photoIds,
+        // Parallel to photoIds, which the editor pairs them with.
+        photoUrls: await Promise.all(
+          edit.photoIds.map(async (photoId) => (await ctx.storage.getUrl(photoId)) ?? ""),
+        ),
+      },
       ...(isOwner
         ? {
             allowAdminPhotos: allowAdminPhotos ?? false,
@@ -568,16 +607,26 @@ export const update = mutation({
       await assertPrivateAllowance(ctx, identity.tokenIdentifier, id);
     }
     await assertPhotosUnclaimed(ctx, fields.photoIds, id);
-    const before = new Set(existing.photoIds);
+    const edit = await spotEditFor(ctx, id);
+    // An admin's own edits skip review, as their new spots do.
+    if (!isPrivate && identity.role !== "admin" && (await spotIsPublished(ctx, existing))) {
+      await stageEdit(ctx, existing, edit, fields, ownerNote, identity.tokenIdentifier);
+      return null;
+    }
+    // Saving in place settles any staged edit, so the spot owns the photos of both.
+    const owned = new Set([...existing.photoIds, ...(edit?.photoIds ?? [])]);
     const after = new Set(fields.photoIds);
-    const added = fields.photoIds.filter((photoId) => !before.has(photoId));
+    const added = fields.photoIds.filter((photoId) => !owned.has(photoId));
     await consumeUploads(ctx, identity.tokenIdentifier, added);
     await claimPhotos(ctx, added, id);
     // Photos dropped from the spot would otherwise be orphaned in storage.
     await releasePhotos(
       ctx,
-      existing.photoIds.filter((photoId) => !after.has(photoId)),
+      [...owned].filter((photoId) => !after.has(photoId)),
     );
+    if (edit) {
+      await ctx.db.delete("spotEdits", edit._id);
+    }
     // replace, not patch: an omitted optional field (notes, surface) must
     // clear the stored value, and patch leaves absent keys untouched.
     await ctx.db.replace("spots", id, {
@@ -623,6 +672,76 @@ export const update = mutation({
   },
 });
 
+/**
+ * Saves an owner's edit to their live spot as a staged edit, leaving the live content as it is
+ * until an admin approves. Settings take effect straight away. An edit that matches the live
+ * spot again is dropped, so changing only a setting sends nothing for review.
+ */
+async function stageEdit(
+  ctx: MutationCtx,
+  live: Doc<"spots">,
+  edit: Doc<"spotEdits"> | null,
+  { allowAdminPhotos, ...fields }: Omit<typeof spotFields.type, "visibility">,
+  ownerNote: string | undefined,
+  owner: string,
+) {
+  const content = { ...fields, name: fields.name.trim() };
+  // The form sends consent only for an empty gallery, which may be the draft's rather than the
+  // live one's. Admin uploads also need an empty live gallery and no edit, and approving
+  // rechecks consent against the edit's photos.
+  await ctx.db.patch("spots", live._id, { allowAdminPhotos: allowAdminPhotos === true });
+  const changed = spotEditChanges(live, content).length > 0;
+  // The spot owns its live photos and its draft's. Only photos outside both are new uploads.
+  const owned = new Set([...live.photoIds, ...(edit?.photoIds ?? [])]);
+  const draftPhotos = changed ? content.photoIds : [];
+  const added = draftPhotos.filter((photoId) => !owned.has(photoId));
+  await consumeUploads(ctx, owner, added);
+  await claimPhotos(ctx, added, live._id);
+  // Live photos stay until an edit dropping them is approved; draft-only ones go when dropped.
+  const kept = new Set([...live.photoIds, ...draftPhotos]);
+  await releasePhotos(
+    ctx,
+    (edit?.photoIds ?? []).filter((photoId) => !kept.has(photoId)),
+  );
+  if (!changed) {
+    if (edit) {
+      await ctx.db.delete("spotEdits", edit._id);
+      await syncReviewState(ctx, live._id);
+    }
+    return;
+  }
+  const now = Date.now();
+  const staged = {
+    spotId: live._id,
+    createdBy: live.createdBy,
+    ...content,
+    status: "pending" as const,
+    submittedAt: now,
+    ...(ownerNote ? { ownerNote } : {}),
+    // A revision keeps the admin's last message, so the next review shows both sides.
+    ...(edit?.feedback ? { feedback: edit.feedback } : {}),
+  };
+  if (edit) {
+    await ctx.db.replace("spotEdits", edit._id, staged);
+  } else {
+    await ctx.db.insert("spotEdits", staged);
+  }
+  await syncReviewState(ctx, live._id, { submissionReason: "edited", lastSubmittedAt: now });
+}
+
+/** Withdraws or discards the owner's staged edit; the live spot stays as it is. */
+export const discardEdit = mutation({
+  args: { spotId: v.id("spots") },
+  handler: async (ctx, { spotId }) => {
+    // Identity only, so someone who lost contribution access can still take their edit back.
+    const { spot } = await requireOwnedSpot(ctx, spotId);
+    if (await discardSpotEdit(ctx, spot)) {
+      await syncReviewState(ctx, spotId);
+    }
+    return null;
+  },
+});
+
 /** One tap from the detail screen; the same transition as editing visibility to public. */
 export const makePublic = mutation({
   args: { id: v.id("spots") },
@@ -647,6 +766,7 @@ export const remove = mutation({
   args: { id: v.id("spots") },
   handler: async (ctx, args) => {
     const { spot } = await requireOwnedSpot(ctx, args.id);
+    await discardSpotEdit(ctx, spot);
     await releasePhotos(ctx, spot.photoIds);
     await clearSpotModeration(ctx, args.id);
     await clearSpotWork(ctx, args.id);
@@ -772,6 +892,10 @@ export const addAdminPhotos = mutation({
     const spot = await ctx.db.get("spots", id);
     if (!spot || spot.deletionRequested) throw new Error("Spot not found.");
     if (!spot.allowAdminPhotos) throw new Error("The contributor has not given photo permission.");
+    // Approving the edit would replace the live photos, so the two can't overlap.
+    if (await spotEditFor(ctx, id)) {
+      throw new Error("The contributor has an edit open. Add photos once it's settled.");
+    }
     if (spot.photoIds.length > 0)
       throw new Error("This spot already has photos. Reopen it to see the latest version.");
     if (
