@@ -13,6 +13,7 @@ const DOWNTOWN = { latitude: 51.0447, longitude: -114.0719 };
 
 const SPOTS = [
   {
+    _id: "harmony",
     name: "Harmony Park",
     types: ["ledge", "stairs"],
     bustFactor: "medium",
@@ -22,6 +23,7 @@ const SPOTS = [
     longitude: -114.063528,
   },
   {
+    _id: "bowness",
     name: "Bowness Curbs",
     types: ["curb"],
     bustFactor: "low",
@@ -31,6 +33,7 @@ const SPOTS = [
     longitude: -114.1868889,
   },
   {
+    _id: "chinatown",
     name: "Chinatown 12 Stair",
     types: ["stairs"],
     bustFactor: "high",
@@ -78,6 +81,15 @@ describe("applyFilters", () => {
     expect(names(result)).toEqual(["Bowness Curbs"]);
   });
 
+  test("favourites keeps only the user's saved spots", () => {
+    const filters = { ...DEFAULT_FILTERS, favorites: true };
+    expect(names(applyFilters([...SPOTS], filters, null, new Set(["bowness"])))).toEqual([
+      "Bowness Curbs",
+    ]);
+    // Nothing is saved until the favourites arrive.
+    expect(applyFilters([...SPOTS], filters, null)).toHaveLength(0);
+  });
+
   test("distance keeps spots within the radius of the user", () => {
     // Bowness is ~9 km from downtown; the other two are under 1 km.
     const result = applyFilters([...SPOTS], { ...DEFAULT_FILTERS, maxDistanceKm: 5 }, DOWNTOWN);
@@ -100,6 +112,7 @@ describe("applyFilters", () => {
         bustFactors: ["high"],
         hasPhotos: true,
         needsWork: false,
+        favorites: false,
       },
       DOWNTOWN,
     );
@@ -119,8 +132,9 @@ describe("countActiveFilters", () => {
         bustFactors: ["low"],
         hasPhotos: true,
         needsWork: true,
+        favorites: true,
       }),
-    ).toBe(5);
+    ).toBe(6);
   });
 });
 
