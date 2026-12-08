@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
+import { type ImageProps, StyleSheet } from "react-native";
 import AdminQueueScreen from "@/app/admin/index";
 
 const mockSpots = [
@@ -17,10 +18,19 @@ const mockSpots = [
     name: "Private permission",
     types: ["ledge"],
     canAddAdminPhotos: false,
-    previewPhotoUrl: null,
+    previewPhotoUrl: "https://example.com/spot.jpg",
     review: { needsReview: false, openReportCount: 0 },
   },
 ];
+jest.mock("expo-image", () => {
+  const { Image } = jest.requireActual<typeof import("react-native")>("react-native");
+  // Pass native styles through without teaching the mock to interpret className.
+  return {
+    Image: ({ source, style }: ImageProps) => (
+      <Image testID="queue-photo" source={source} style={style} />
+    ),
+  };
+});
 jest.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
@@ -43,4 +53,13 @@ test("counts and lists only spots eligible for admin photos", async () => {
   await fireEvent.press(screen.getByText("Needs photos 1"));
   expect(screen.getByText("Allowed rails")).toBeOnTheScreen();
   expect(screen.queryByText("Private permission")).toBeNull();
+});
+
+test("sizes a spot's photo to fill its queue card frame", async () => {
+  await render(<AdminQueueScreen />);
+  await fireEvent.press(screen.getByText("All 2"));
+  // Inspect the Expo Image boundary because the mock cannot reproduce native layout.
+  const photo = screen.getByTestId("queue-photo");
+  expect(photo.props.source).toEqual({ uri: "https://example.com/spot.jpg" });
+  expect(StyleSheet.flatten(photo.props.style)).toMatchObject({ width: "100%", height: "100%" });
 });
