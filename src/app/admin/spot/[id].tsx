@@ -119,6 +119,7 @@ export default function AdminSpotReviewScreen() {
     const publishing = !spot.isLive;
     const editWaiting = spot.pendingEdit?.status === "pending";
     // Reports are about what's public now, so show that while the admin decides.
+    const shownBefore = liveFor;
     if (editWaiting) setLiveFor(spot.pendingEdit?.submittedAt ?? null);
     Alert.alert(
       publishing ? "Publish this spot?" : "Mark as meeting standards?",
@@ -128,7 +129,7 @@ export default function AdminSpotReviewScreen() {
           ? `This clears ${spot.reports.length} report${spot.reports.length === 1 ? "" : "s"}. The live version stays as it is, and the edit keeps waiting for review.`
           : `This will finish the review${reportText}.`,
       [
-        { text: "Cancel", style: "cancel" },
+        { text: "Cancel", style: "cancel", onPress: () => setLiveFor(shownBefore) },
         {
           text: "Confirm",
           onPress: async () => {
