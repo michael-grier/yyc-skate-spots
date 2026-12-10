@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
-import { spotEditChanges } from "./spotEditChanges";
+import { reviewedMove, spotEditChanges } from "./spotEditChanges";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -51,18 +51,23 @@ async function liveSpot({ t, asAlice, asAdmin }: ReturnType<typeof setup>) {
 }
 
 describe("spotEditChanges", () => {
-  test("lists only what differs, treating blank and absent notes alike", () => {
-    const live = { ...SPOT, notes: "  ", photoIds: ["a"] };
+  test("lists only reviewed changes, treating blank and absent notes alike", () => {
+    const live = { name: "Ledge spot", notes: "  ", photoIds: ["a"] };
     expect(spotEditChanges(live, { ...live, notes: undefined, name: " Ledge spot " })).toEqual([]);
     expect(
       spotEditChanges(live, {
-        ...live,
         name: "Bow ledges",
-        types: ["ledge", "manny_pad"],
-        latitude: 51.05,
         photoIds: ["a", "b"],
+        location: { latitude: 51.05, longitude: -114.07 },
       }),
-    ).toEqual(["name", "types", "location", "photos"]);
+    ).toEqual(["name", "photos", "location"]);
+  });
+
+  test("a pin move needs review only past the limit", () => {
+    const from = { latitude: SPOT.latitude, longitude: SPOT.longitude };
+    // About 33 m and 67 m north.
+    expect(reviewedMove(from, { ...from, latitude: from.latitude + 0.0003 })).toBeUndefined();
+    expect(reviewedMove(from, { ...from, latitude: from.latitude + 0.0006 })).toBeDefined();
   });
 });
 
@@ -85,7 +90,12 @@ describe("staged edits", () => {
     expect(await asAlice.query(api.spots.get, { id })).toMatchObject({
       name: "Ledge spot",
       isPendingReview: false,
-      pendingEdit: { status: "pending", name: "Bow ledges", photoIds: [added] },
+      pendingEdit: {
+        status: "pending",
+        changes: ["name", "photos"],
+        name: "Bow ledges",
+        photoIds: [added],
+      },
     });
     expect(await asAlice.query(api.spots.mine, {})).toMatchObject([
       { status: "active", editStatus: "pending" },
@@ -94,8 +104,8 @@ describe("staged edits", () => {
     expect((await asAdmin.query(api.moderation.getSpot, { id }))?.pendingEdit).toMatchObject({
       changes: ["name", "photos"],
       ownerNote: "Better photo",
-      addedPhotoCount: 1,
-      removedPhotoCount: 1,
+      addedPhotoUrls: [expect.any(String)],
+      removedPhotoUrls: [expect.any(String)],
     });
     // The live photo stays until the edit that drops it is approved.
     expect(await stored(t, photo)).toBe(true);
@@ -130,6 +140,46 @@ describe("staged edits", () => {
     const live = await asAlice.query(api.spots.get, { id });
     expect(live).toMatchObject({ allowAdminPhotos: true, photoIds: [] });
     expect(live?.status === "active" && [live.notes, live.surface]).toEqual([undefined, undefined]);
+  });
+
+  test("facts and small pin nudges go live at once, measured from the last reviewed pin", async () => {
+    const harness = setup();
+    const { t, asAlice, asAdmin } = harness;
+    const { id, photo } = await liveSpot(harness);
+    const base = {
+      ...SPOT,
+      id,
+      photoIds: [photo],
+      bustFactor: "high" as const,
+      surface: "rough" as const,
+    };
+    const edits = () => t.run((ctx) => ctx.db.query("spotEdits").take(2));
+
+    await asAlice.mutation(api.spots.update, { ...base, latitude: SPOT.latitude + 0.0003 });
+    expect(await t.query(api.spots.get, { id })).toMatchObject({
+      bustFactor: "high",
+      surface: "rough",
+      latitude: SPOT.latitude + 0.0003,
+    });
+    expect(await edits()).toEqual([]);
+
+    // Another 33 m on is 67 m from the reviewed pin, so it waits.
+    await asAlice.mutation(api.spots.update, { ...base, latitude: SPOT.latitude + 0.0006 });
+    expect(await t.query(api.spots.get, { id })).toMatchObject({
+      latitude: SPOT.latitude + 0.0003,
+    });
+    expect(await edits()).toMatchObject([
+      { location: { latitude: SPOT.latitude + 0.0006, longitude: SPOT.longitude } },
+    ]);
+
+    await asAdmin.mutation(api.moderation.approveEdit, { spotId: id });
+    expect(await t.query(api.spots.get, { id })).toMatchObject({
+      latitude: SPOT.latitude + 0.0006,
+      bustFactor: "high",
+    });
+    expect(await asAlice.query(api.spots.get, { id })).toMatchObject({
+      reviewedLocation: { latitude: SPOT.latitude + 0.0006, longitude: SPOT.longitude },
+    });
   });
 
   test("changing only a setting saves straight to the live spot", async () => {

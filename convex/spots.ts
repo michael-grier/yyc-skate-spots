@@ -23,7 +23,7 @@ import { PRIVATE_SPOTS_PER_PUBLISHED, privateSpotAllowance } from "./privateSpot
 import { describesWork } from "./needsWork";
 import { contributorName, type profileFor } from "./profileModel";
 import { clearSpotWork, spotWorkFor } from "./spotWorkModel";
-import { spotEditChanges } from "./spotEditChanges";
+import { reviewedMove, spotEditChanges } from "./spotEditChanges";
 import { spotEditFor } from "./spotEditModel";
 import { spotContent } from "./schema";
 
@@ -279,6 +279,7 @@ export const list = query({
           deletionRequested: _deletionRequested,
           needsWork,
           workCompletedAt: _workCompletedAt,
+          reviewedLocation: _reviewedLocation,
           ...spot
         } = fullSpot;
         return {
@@ -447,6 +448,7 @@ export const get = query({
       deletionRequested: _deletionRequested,
       needsWork,
       workCompletedAt,
+      reviewedLocation,
       ...publicFields
     } = spot;
     return {
@@ -475,13 +477,10 @@ export const get = query({
         status: edit.status,
         feedback: edit.feedback ?? null,
         ownerNote: edit.ownerNote ?? null,
+        changes: spotEditChanges(spot, edit),
         name: edit.name,
-        types: edit.types,
-        bustFactor: edit.bustFactor,
-        surface: edit.surface,
         notes: edit.notes,
-        latitude: edit.latitude,
-        longitude: edit.longitude,
+        location: edit.location ?? null,
         photoIds: edit.photoIds,
         // Parallel to photoIds, which the editor pairs them with.
         photoUrls: await Promise.all(
@@ -493,6 +492,11 @@ export const get = query({
             allowAdminPhotos: allowAdminPhotos ?? false,
             adminPhotosAddedAt,
             adminPhotosUnseen: adminPhotosUnseen ?? false,
+            // The editor measures a pin move from here to say whether it goes to review.
+            reviewedLocation: reviewedLocation ?? {
+              latitude: spot.latitude,
+              longitude: spot.longitude,
+            },
           }
         : {}),
     };
@@ -667,23 +671,45 @@ export const update = mutation({
 });
 
 /**
- * Saves an owner's edit to their live spot as a staged edit, leaving the live content as it is
- * until an admin approves. Settings take effect straight away. An edit that matches the live
- * spot again is dropped, so changing only a setting sends nothing for review.
+ * Saves an owner's edit to their live spot. The name, notes, photos and a big pin move wait for
+ * review in a staged edit while the live spot keeps its own. Everything else goes live straight
+ * away, since an admin couldn't check it from a desk anyway. A staged edit that matches the live
+ * spot again is dropped, so a save with no reviewed changes sends nothing for review.
  */
 async function stageEdit(
   ctx: MutationCtx,
   live: Doc<"spots">,
   edit: Doc<"spotEdits"> | null,
-  { allowAdminPhotos, ...fields }: Omit<typeof spotFields.type, "visibility">,
+  {
+    allowAdminPhotos,
+    types,
+    bustFactor,
+    surface,
+    latitude,
+    longitude,
+    ...reviewed
+  }: Omit<typeof spotFields.type, "visibility">,
   ownerNote: string | undefined,
   owner: string,
 ) {
-  const content = { ...fields, name: fields.name.trim() };
-  // The form sends consent only for an empty gallery, which may be the draft's rather than the
-  // live one's. Admin uploads also need an empty live gallery and no edit, and approving
-  // rechecks consent against the edit's photos.
-  await ctx.db.patch("spots", live._id, { allowAdminPhotos: allowAdminPhotos === true });
+  const lastReviewed = live.reviewedLocation ?? {
+    latitude: live.latitude,
+    longitude: live.longitude,
+  };
+  const location = reviewedMove(lastReviewed, { latitude, longitude });
+  const nudged = !location && (latitude !== live.latitude || longitude !== live.longitude);
+  await ctx.db.patch("spots", live._id, {
+    types,
+    bustFactor,
+    // undefined clears it, as the form omits a surface that was removed.
+    surface,
+    ...(nudged ? { latitude, longitude, reviewedLocation: lastReviewed } : {}),
+    // The form sends consent only for an empty gallery, which may be the draft's rather than
+    // the live one's. Admin uploads also need an empty live gallery and no edit, and approving
+    // rechecks consent against the edit's photos.
+    allowAdminPhotos: allowAdminPhotos === true,
+  });
+  const content = { ...reviewed, name: reviewed.name.trim(), ...(location ? { location } : {}) };
   const changed = spotEditChanges(live, content).length > 0;
   // The spot owns its live photos and its draft's. Only photos outside both are new uploads.
   const owned = new Set([...live.photoIds, ...(edit?.photoIds ?? [])]);

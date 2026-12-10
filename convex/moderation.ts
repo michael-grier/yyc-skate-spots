@@ -34,6 +34,13 @@ import { discardSpotEdit, MAX_SPOTS_LISTED, releasePhotos, scheduleSpotDeletion 
 const MAX_REMOVAL_TEXT_LENGTH = 500;
 const MAX_ELIGIBLE_CONTRIBUTORS = 100;
 
+/** Storage URLs for the photos that still exist, in order. */
+async function photoUrls(ctx: QueryCtx, photoIds: Id<"_storage">[]) {
+  return (await Promise.all(photoIds.map((id) => ctx.storage.getUrl(id)))).filter(
+    (url): url is string => url !== null,
+  );
+}
+
 /** Admins see the public name. Unnamed seed fixtures have no account to derive one from. */
 async function creatorLabel(
   ctx: QueryCtx,
@@ -232,15 +239,11 @@ export const getSpot = query({
       spotWorkFor(ctx, spot._id),
       spotEditFor(ctx, spot._id),
     ]);
-    const photoUrls = (
-      await Promise.all(spot.photoIds.map((photoId) => ctx.storage.getUrl(photoId)))
-    ).filter((url): url is string => url !== null);
+    const livePhotoUrls = await photoUrls(ctx, spot.photoIds);
     const fix = work && {
       _id: work._id,
       submitterName: await creatorLabel(ctx, work.submittedBy, undefined),
-      photoUrls: (await Promise.all(work.photoIds.map((id) => ctx.storage.getUrl(id)))).filter(
-        (url): url is string => url !== null,
-      ),
+      photoUrls: await photoUrls(ctx, work.photoIds),
     };
     // Owner notification metadata must also stay out of the admin detail response.
     const {
@@ -254,7 +257,7 @@ export const getSpot = query({
     } = spot;
     return {
       ...fields,
-      photoUrls,
+      photoUrls: livePhotoUrls,
       canAddAdminPhotos:
         spot.allowAdminPhotos === true && spot.photoIds.length === 0 && edit === null,
       // Request changes is only for spots that aren't live; rollout-era rows resolve here.
@@ -271,17 +274,19 @@ export const getSpot = query({
         feedback: edit.feedback ?? null,
         changes: spotEditChanges(spot, edit),
         name: edit.name,
-        types: edit.types,
-        bustFactor: edit.bustFactor,
-        surface: edit.surface,
         notes: edit.notes,
-        latitude: edit.latitude,
-        longitude: edit.longitude,
-        photoUrls: (await Promise.all(edit.photoIds.map((id) => ctx.storage.getUrl(id)))).filter(
-          (url): url is string => url !== null,
+        // The pin the spot would have, which is the live one unless the edit moves it.
+        latitude: edit.location?.latitude ?? spot.latitude,
+        longitude: edit.location?.longitude ?? spot.longitude,
+        photoUrls: await photoUrls(ctx, edit.photoIds),
+        addedPhotoUrls: await photoUrls(
+          ctx,
+          edit.photoIds.filter((id) => !spot.photoIds.includes(id)),
         ),
-        addedPhotoCount: edit.photoIds.filter((id) => !spot.photoIds.includes(id)).length,
-        removedPhotoCount: spot.photoIds.filter((id) => !edit.photoIds.includes(id)).length,
+        removedPhotoUrls: await photoUrls(
+          ctx,
+          spot.photoIds.filter((id) => !edit.photoIds.includes(id)),
+        ),
         // approveEdit refuses these; the screen says why, since production hides the reason.
         dropsWorkDetails:
           spot.needsWork === true && !describesWork(edit.notes, edit.photoIds.length),
@@ -307,9 +312,7 @@ export const getSpot = query({
           _creationTime,
           reason,
           details,
-          photoUrls: (
-            await Promise.all((photoIds ?? []).map((id) => ctx.storage.getUrl(id)))
-          ).filter((url): url is string => url !== null),
+          photoUrls: await photoUrls(ctx, photoIds ?? []),
         })),
       ),
     };
@@ -462,10 +465,11 @@ export const approveEdit = mutation({
       submittedAt: _submittedAt,
       ownerNote: _ownerNote,
       feedback: _feedback,
+      location,
       ...content
     } = edit;
-    // The live notes and surface go too, so an edit that cleared them clears them live.
-    const { _id, _creationTime, notes: _notes, surface: _surface, ...live } = spot;
+    // The live notes go too, so an edit that cleared them clears them live.
+    const { _id, _creationTime, notes: _notes, reviewedLocation, ...live } = spot;
     const kept = new Set(content.photoIds);
     await releasePhotos(
       ctx,
@@ -474,6 +478,9 @@ export const approveEdit = mutation({
     await ctx.db.replace("spots", spot._id, {
       ...live,
       ...content,
+      ...location,
+      // An approved move is a reviewed pin. Otherwise earlier nudges still count toward the next.
+      ...(location || !reviewedLocation ? {} : { reviewedLocation }),
       allowAdminPhotos: live.allowAdminPhotos === true && content.photoIds.length === 0,
       adminPhotosUnseen: content.photoIds.length > 0 && live.adminPhotosUnseen === true,
     });
