@@ -670,6 +670,22 @@ export const update = mutation({
   },
 });
 
+/** Whether a save would store the same staged edit again, note included. */
+function sameEdit(
+  edit: Doc<"spotEdits">,
+  content: Pick<Doc<"spotEdits">, "name" | "notes" | "photoIds" | "location">,
+  ownerNote: string | undefined,
+) {
+  return (
+    edit.name === content.name &&
+    (edit.notes ?? "") === (content.notes ?? "") &&
+    edit.photoIds.join() === content.photoIds.join() &&
+    edit.location?.latitude === content.location?.latitude &&
+    edit.location?.longitude === content.location?.longitude &&
+    (edit.ownerNote ?? "") === (ownerNote ?? "")
+  );
+}
+
 /**
  * Saves an owner's edit to their live spot. The name, notes, photos and a big pin move wait for
  * review in a staged edit while the live spot keeps its own. Everything else goes live straight
@@ -698,6 +714,11 @@ async function stageEdit(
   };
   const location = reviewedMove(lastReviewed, { latitude, longitude });
   const nudged = !location && (latitude !== live.latitude || longitude !== live.longitude);
+  const factsChanged =
+    nudged ||
+    types.join() !== live.types.join() ||
+    bustFactor !== live.bustFactor ||
+    surface !== live.surface;
   await ctx.db.patch("spots", live._id, {
     types,
     bustFactor,
@@ -723,11 +744,15 @@ async function stageEdit(
     ctx,
     (edit?.photoIds ?? []).filter((photoId) => !kept.has(photoId)),
   );
-  if (!changed) {
-    if (edit) {
-      await ctx.db.delete("spotEdits", edit._id);
-      await syncReviewState(ctx, live._id);
-    }
+  if (!changed && edit) {
+    await ctx.db.delete("spotEdits", edit._id);
+    await syncReviewState(ctx, live._id);
+    return;
+  }
+  // A waiting edit the owner left as it was keeps its place in the queue.
+  if (!changed || (edit?.status === "pending" && sameEdit(edit, content, ownerNote))) {
+    // The live facts changed under any open decision screen, so it must reload first.
+    if (factsChanged) await bumpReviewVersion(ctx, live._id);
     return;
   }
   const now = Date.now();

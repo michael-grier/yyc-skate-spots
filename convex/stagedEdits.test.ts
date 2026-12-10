@@ -154,6 +154,9 @@ describe("staged edits", () => {
       surface: "rough" as const,
     };
     const edits = () => t.run((ctx) => ctx.db.query("spotEdits").take(2));
+    const reviewVersion = async () =>
+      (await asAdmin.query(api.moderation.getSpot, { id }))?.review.reviewVersion ?? 0;
+    const before = await reviewVersion();
 
     await asAlice.mutation(api.spots.update, { ...base, latitude: SPOT.latitude + 0.0003 });
     expect(await t.query(api.spots.get, { id })).toMatchObject({
@@ -162,20 +165,34 @@ describe("staged edits", () => {
       latitude: SPOT.latitude + 0.0003,
     });
     expect(await edits()).toEqual([]);
+    // An admin's open decision screen no longer shows the live spot.
+    expect(await reviewVersion()).toBeGreaterThan(before);
 
     // Another 33 m on is 67 m from the reviewed pin, so it waits.
     await asAlice.mutation(api.spots.update, { ...base, latitude: SPOT.latitude + 0.0006 });
     expect(await t.query(api.spots.get, { id })).toMatchObject({
       latitude: SPOT.latitude + 0.0003,
     });
-    expect(await edits()).toMatchObject([
-      { location: { latitude: SPOT.latitude + 0.0006, longitude: SPOT.longitude } },
-    ]);
+    const [waiting] = await edits();
+    expect(waiting).toMatchObject({
+      location: { latitude: SPOT.latitude + 0.0006, longitude: SPOT.longitude },
+    });
+
+    // A fact changed alongside the unchanged waiting edit leaves its place in the queue.
+    const staged = await reviewVersion();
+    await asAlice.mutation(api.spots.update, {
+      ...base,
+      bustFactor: "medium",
+      latitude: SPOT.latitude + 0.0006,
+    });
+    expect(await t.query(api.spots.get, { id })).toMatchObject({ bustFactor: "medium" });
+    expect(await edits()).toEqual([waiting]);
+    expect(await reviewVersion()).toBeGreaterThan(staged);
 
     await asAdmin.mutation(api.moderation.approveEdit, { spotId: id });
     expect(await t.query(api.spots.get, { id })).toMatchObject({
       latitude: SPOT.latitude + 0.0006,
-      bustFactor: "high",
+      bustFactor: "medium",
     });
     expect(await asAlice.query(api.spots.get, { id })).toMatchObject({
       reviewedLocation: { latitude: SPOT.latitude + 0.0006, longitude: SPOT.longitude },
