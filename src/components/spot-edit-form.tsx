@@ -10,6 +10,7 @@ import { useRouter } from "expo-router";
 import { type ReactNode, useRef, useState } from "react";
 import {
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -41,6 +42,8 @@ import type { PrivateSpotQuota } from "@/lib/private-spot-quota";
 import { MAX_NOTES_LENGTH, MAX_PHOTOS, type SpotFormValues } from "@/lib/spot-form";
 import { describeEditedFields, type EditedField } from "@/lib/spot-labels";
 import { useDuplicateCheck } from "@/lib/use-duplicate-check";
+import { useKeyboardVisible } from "@/lib/use-keyboard-visible";
+import { useRevealFieldOnKeyboard } from "@/lib/use-reveal-field-on-keyboard";
 import { type SpotFormSave, type StandardsAcknowledge, useSpotForm } from "@/lib/use-spot-form";
 import { colors } from "@/theme/colors";
 
@@ -260,6 +263,8 @@ export function SpotEditForm({
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const standardsRef = useRef<BottomSheetModal>(null);
+  const keyboardVisible = useKeyboardVisible();
+  const { scrollRef, onFieldLayout, onFieldFocus } = useRevealFieldOnKeyboard();
   const [notesOpen, setNotesOpen] = useState(false);
   const {
     values,
@@ -329,13 +334,17 @@ export function SpotEditForm({
         className="flex-1"
       >
         <ScrollView
+          ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 32 }}
         >
           {/* Without an admin's message, the card only explains review, which a private spot skips. */}
           {review && (review.message || values.visibility === "public") ? (
-            <Card className={review.message ? "mt-4 border-bust-medium/30 p-4" : "mt-4 p-4"}>
+            <Card
+              onLayout={onFieldLayout("reviewCard")}
+              className={review.message ? "mt-4 border-bust-medium/30 p-4" : "mt-4 p-4"}
+            >
               <Text
                 className={
                   review.message
@@ -358,13 +367,15 @@ export function SpotEditForm({
                 </Text>
               ) : null}
               {goesToReview ? (
-                <>
+                // Measured on its own, since a long admin message can push it below the keyboard.
+                <View onLayout={onFieldLayout("note", "reviewCard")}>
                   <Text className="mt-4 mb-2 font-sans-medium text-[11px] text-mute">
                     NOTE FOR THE REVIEWER (OPTIONAL)
                   </Text>
                   <TextInput
                     value={review.note}
                     onChangeText={review.onNoteChange}
+                    onFocus={onFieldFocus("note")}
                     maxLength={MAX_OWNER_NOTE_LENGTH}
                     placeholder="What you changed"
                     placeholderTextColor={colors.mute}
@@ -376,13 +387,17 @@ export function SpotEditForm({
                   <Text className="mt-1.5 text-right font-sans text-[11px] text-mute">
                     {review.note.length}/{MAX_OWNER_NOTE_LENGTH}
                   </Text>
-                </>
+                </View>
               ) : null}
             </Card>
           ) : null}
-          <Card className="mt-4">
+          <Card onLayout={onFieldLayout("name")} className="mt-4">
             <Field label="NAME" error={errors.name} className="px-4 py-3.5">
-              <NameInput value={values.name} onChange={(name) => setField("name", name)} />
+              <NameInput
+                value={values.name}
+                onChange={(name) => setField("name", name)}
+                onFocus={onFieldFocus("name")}
+              />
             </Field>
             <Field
               label="TYPE"
@@ -461,59 +476,68 @@ export function SpotEditForm({
           </Field>
         </ScrollView>
 
-        <View
-          className="border-t border-white/10 px-5 pt-3"
-          style={{ paddingBottom: insets.bottom + 12 }}
-        >
-          <View className="mb-2.5">
-            <StandardsLine onPress={() => standardsRef.current?.present()} />
-          </View>
-          {/* Only some fields are reviewed, so say which changes wait and which go live. */}
-          {split && (split.review.length > 0 || split.live.length > 0) ? (
-            <Card className="mb-2.5 px-3 py-2">
-              {split.review.length > 0 ? (
-                <SplitLine
-                  icon={<ClockIcon size={13} color={colors.bust.medium} />}
-                  label={updatesEdit ? "Waiting for review:" : "Goes to review:"}
-                  fields={split.review}
-                />
-              ) : null}
-              {split.live.length > 0 ? (
-                <SplitLine
-                  icon={<CheckIcon size={13} color={colors.bust.low} />}
-                  label="Live when you save:"
-                  fields={split.live}
-                />
-              ) : null}
-            </Card>
-          ) : null}
-          <Button
-            label={
-              saving
-                ? "Saving…"
-                : updatesEdit
-                  ? "Update edit"
-                  : goesToReview
-                    ? review.submitLabel
-                    : "Save changes"
-            }
-            variant="light"
-            disabled={saving || unchangedEdit}
-            onPress={() => void saveChanges()}
-          />
-          {review?.withdraw ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={saving}
-              onPress={review.withdraw.onPress}
-              className="mt-1 py-2.5 active:opacity-80"
-            >
-              <Text className="text-center font-sans-semibold text-[14px] text-bust-high">
-                {review.withdraw.label}
-              </Text>
+        {/* The footer yields to the keyboard so the field being typed into keeps the room. */}
+        {keyboardVisible ? (
+          <View className="flex-row justify-end border-t border-white/10 bg-card px-5 py-2.5">
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => Keyboard.dismiss()}>
+              <Text className="font-sans-semibold text-[14px] text-silver">Done</Text>
             </Pressable>
-          ) : null}
-        </View>
+          </View>
+        ) : (
+          <View
+            className="border-t border-white/10 px-5 pt-3"
+            style={{ paddingBottom: insets.bottom + 12 }}
+          >
+            <View className="mb-2.5">
+              <StandardsLine onPress={() => standardsRef.current?.present()} />
+            </View>
+            {/* Only some fields are reviewed, so say which changes wait and which go live. */}
+            {split && (split.review.length > 0 || split.live.length > 0) ? (
+              <Card className="mb-2.5 px-3 py-2">
+                {split.review.length > 0 ? (
+                  <SplitLine
+                    icon={<ClockIcon size={13} color={colors.bust.medium} />}
+                    label={updatesEdit ? "Waiting for review:" : "Goes to review:"}
+                    fields={split.review}
+                  />
+                ) : null}
+                {split.live.length > 0 ? (
+                  <SplitLine
+                    icon={<CheckIcon size={13} color={colors.bust.low} />}
+                    label="Live when you save:"
+                    fields={split.live}
+                  />
+                ) : null}
+              </Card>
+            ) : null}
+            <Button
+              label={
+                saving
+                  ? "Saving…"
+                  : updatesEdit
+                    ? "Update edit"
+                    : goesToReview
+                      ? review.submitLabel
+                      : "Save changes"
+              }
+              variant="light"
+              disabled={saving || unchangedEdit}
+              onPress={() => void saveChanges()}
+            />
+            {review?.withdraw ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={saving}
+                onPress={review.withdraw.onPress}
+                className="mt-1 py-2.5 active:opacity-80"
+              >
+                <Text className="text-center font-sans-semibold text-[14px] text-bust-high">
+                  {review.withdraw.label}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
       </KeyboardAvoidingView>
 
       <NotesFocusEditor
