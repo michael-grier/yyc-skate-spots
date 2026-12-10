@@ -97,7 +97,13 @@ export function ProfileView() {
   const email = user?.primaryEmailAddress?.emailAddress;
   const activeSpots: ProfileSpot[] | undefined =
     activeList === "favorites"
-      ? favorites?.map((spot) => ({ status: "active" as const, ...spot, adminPhotosUnseen: false }))
+      ? favorites?.map((spot) => ({
+          status: "active" as const,
+          ...spot,
+          adminPhotosUnseen: false,
+          // Favourites can be anyone's, and an edit is its owner's business.
+          editStatus: null,
+        }))
       : mySpots;
   const privateQuota = mySpots ? privateSpotQuota(mySpots) : null;
   const emptyMessage =
@@ -373,6 +379,18 @@ export function ProfileView() {
                     </Text>
                     <Text className="mt-0.5 font-sans text-[11px] text-mute">
                       Visible only to you and administrators
+                    </Text>
+                  </View>
+                ) : "editStatus" in item && item.editStatus ? (
+                  // The spot is still live, so this reads as a note on it, not a status change.
+                  <View className="mt-1">
+                    <Text className="font-sans-medium text-[12px] text-bust-medium">
+                      {item.editStatus === "pending" ? "Edit waiting for review" : "Edit sent back"}
+                    </Text>
+                    <Text className="mt-0.5 font-sans text-[11px] text-mute">
+                      {item.editStatus === "pending"
+                        ? "Live as before until it’s approved"
+                        : "Still live. Tap to see why"}
                     </Text>
                   </View>
                 ) : item.status === "private" ? (
