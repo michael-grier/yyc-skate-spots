@@ -511,11 +511,14 @@ export function SpotEditForm({
               </Card>
             ) : null}
             <Button
+              // A waiting edit put back in step with the live spot is dropped on save.
               label={
                 saving
                   ? "Saving…"
                   : updatesEdit
-                    ? "Update edit"
+                    ? goesToReview
+                      ? "Update edit"
+                      : "Save and withdraw edit"
                     : goesToReview
                       ? review.submitLabel
                       : "Save changes"
