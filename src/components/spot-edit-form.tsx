@@ -1,8 +1,13 @@
 import { MAX_OWNER_NOTE_LENGTH } from "@convex/constants";
-import { type SpotContent, spotEditChanges } from "@convex/spotEditChanges";
+import {
+  type LatLng,
+  type ReviewedContent,
+  reviewedMove,
+  spotEditChanges,
+} from "@convex/spotEditChanges";
 import type { BottomSheetModal } from "@gorhom/bottom-sheet";
 import { useRouter } from "expo-router";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -16,6 +21,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { CheckIcon, ClockIcon } from "@/components/icons";
 import { LocationPicker } from "@/components/location-picker";
 import { PhotoPermissionSheet } from "@/components/photo-permission-sheet";
 import { StandardsAcceptanceSheet } from "@/components/standards-acceptance-sheet";
@@ -33,6 +39,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { PrivateSpotQuota } from "@/lib/private-spot-quota";
 import { MAX_NOTES_LENGTH, MAX_PHOTOS, type SpotFormValues } from "@/lib/spot-form";
+import { describeEditedFields, type EditedField } from "@/lib/spot-labels";
 import { useDuplicateCheck } from "@/lib/use-duplicate-check";
 import { type SpotFormSave, type StandardsAcknowledge, useSpotForm } from "@/lib/use-spot-form";
 import { colors } from "@/theme/colors";
@@ -60,24 +67,87 @@ export type SpotFormReview = {
   note: string;
   onNoteChange: (note: string) => void;
   submitLabel: string;
-  /** A live spot's edit goes to review only when its content changed; settings save at once. */
-  liveContent?: SpotContent<string>;
+  /**
+   * A live spot's edit goes to review only when the name, notes, photos or (measured from
+   * reviewedLocation) the pin change enough; everything else saves at once.
+   */
+  liveContent?: LiveContent;
+  /** The note saved with an edit already waiting, which saving updates once something changes. */
+  waitingEditNote?: string;
   /** Takes back an edit already waiting. */
   withdraw?: { label: string; onPress: () => void };
 };
 
-function formContent(values: SpotFormValues): SpotContent<string> {
+type LiveContent = ReviewedContent<string> & LatLng & { reviewedLocation: LatLng };
+
+// A newly picked photo has no storage id yet, so its key never matches a saved one.
+const photoIds = (values: SpotFormValues) =>
+  values.photos.map((photo) => photo.storageId ?? photo.key);
+
+function reviewedContent(
+  values: SpotFormValues,
+  reviewedLocation: LatLng,
+): ReviewedContent<string> {
   return {
     name: values.name,
-    types: values.types,
-    bustFactor: values.bustFactor ?? "",
-    surface: values.surface ?? undefined,
     notes: values.notes,
-    latitude: values.latitude ?? Number.NaN,
-    longitude: values.longitude ?? Number.NaN,
-    // A newly picked photo has no storage id yet, so its key never matches a live one.
-    photoIds: values.photos.map((photo) => photo.storageId ?? photo.key),
+    photoIds: photoIds(values),
+    location:
+      values.latitude === null || values.longitude === null
+        ? undefined
+        : reviewedMove(reviewedLocation, {
+            latitude: values.latitude,
+            longitude: values.longitude,
+          }),
   };
+}
+
+/** Splits an edit of a live spot into the changes that wait for review and those saved at once. */
+function editSplit(values: SpotFormValues, initial: SpotFormValues, live: LiveContent) {
+  const reviewed = reviewedContent(values, live.reviewedLocation);
+  const direct: EditedField[] = [];
+  // Order counts: the spot shows its types in the order they were picked.
+  if (values.types.join() !== initial.types.join()) direct.push("types");
+  if (values.bustFactor !== initial.bustFactor) direct.push("bustFactor");
+  if (values.surface !== initial.surface) direct.push("surface");
+  // A move too small for review shifts the live pin.
+  if (
+    !reviewed.location &&
+    values.latitude !== null &&
+    values.longitude !== null &&
+    (values.latitude !== live.latitude || values.longitude !== live.longitude)
+  ) {
+    direct.push("location");
+  }
+  return { review: spotEditChanges(live, reviewed), live: direct };
+}
+
+function SplitLine({
+  icon,
+  label,
+  fields,
+}: {
+  icon: ReactNode;
+  label: string;
+  fields: EditedField[];
+}) {
+  return (
+    <View className="flex-row items-start gap-2 py-0.5">
+      <View className="mt-[3px]">{icon}</View>
+      <Text className="flex-1 font-sans text-[13px] leading-[18px] text-mute">
+        <Text className="font-sans-medium text-ink">{label}</Text> {describeEditedFields(fields)}
+      </Text>
+    </View>
+  );
+}
+
+/** Whether the owner changed anything since the form opened. */
+function formChanged(values: SpotFormValues, initial: SpotFormValues) {
+  const comparable = (form: SpotFormValues) => {
+    const { photos: _photos, adminPhotosAddedAt: _addedAt, ...fields } = form;
+    return JSON.stringify({ ...fields, photoIds: photoIds(form) });
+  };
+  return comparable(values) !== comparable(initial);
 }
 
 /** Other people's favourites of the spot vanish with it, so that is said before it happens. */
@@ -212,11 +282,18 @@ export function SpotEditForm({
   } = useSpotForm(initialValues, onSave, onAcknowledgeStandards, skipPhotoPermission);
   const { confirmNotDuplicate, duplicateSheet } = useDuplicateCheck(spotId);
   // A private spot is never reviewed, so there is no reviewer to read a note.
+  const split =
+    review?.liveContent && values.visibility === "public"
+      ? editSplit(values, initialValues, review.liveContent)
+      : undefined;
   const goesToReview =
     review !== undefined &&
     values.visibility === "public" &&
-    (review.liveContent === undefined ||
-      spotEditChanges(review.liveContent, formContent(values)).length > 0);
+    (review.liveContent === undefined || (split !== undefined && split.review.length > 0));
+  // Saving a waiting edit unchanged would only resubmit it, so the button waits for a change.
+  const updatesEdit = review?.waitingEditNote !== undefined;
+  const unchangedEdit =
+    updatesEdit && review.note === review.waitingEditNote && !formChanged(values, initialValues);
 
   async function saveChanges() {
     const moved =
@@ -391,10 +468,37 @@ export function SpotEditForm({
           <View className="mb-2.5">
             <StandardsLine onPress={() => standardsRef.current?.present()} />
           </View>
+          {/* Only some fields are reviewed, so say which changes wait and which go live. */}
+          {split && (split.review.length > 0 || split.live.length > 0) ? (
+            <Card className="mb-2.5 px-3 py-2">
+              {split.review.length > 0 ? (
+                <SplitLine
+                  icon={<ClockIcon size={13} color={colors.bust.medium} />}
+                  label={updatesEdit ? "Waiting for review:" : "Goes to review:"}
+                  fields={split.review}
+                />
+              ) : null}
+              {split.live.length > 0 ? (
+                <SplitLine
+                  icon={<CheckIcon size={13} color={colors.bust.low} />}
+                  label="Live when you save:"
+                  fields={split.live}
+                />
+              ) : null}
+            </Card>
+          ) : null}
           <Button
-            label={saving ? "Saving…" : goesToReview ? review.submitLabel : "Save changes"}
+            label={
+              saving
+                ? "Saving…"
+                : updatesEdit
+                  ? "Update edit"
+                  : goesToReview
+                    ? review.submitLabel
+                    : "Save changes"
+            }
             variant="light"
-            disabled={saving}
+            disabled={saving || unchangedEdit}
             onPress={() => void saveChanges()}
           />
           {review?.withdraw ? (

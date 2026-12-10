@@ -317,6 +317,24 @@ export function ClockIcon({ size = 24, color }: IconProps) {
   );
 }
 
+/** Something already done, such as a change that went live. */
+export function CheckIcon({ size = 24, color }: IconProps) {
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth={2.4}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <Path d="M5 12.5l4.5 4.5L19 7.5" />
+    </Svg>
+  );
+}
+
 /** Marks a spot whose owner has tagged it as needing work. Tilted 45° to echo the board mark. */
 export function HammerIcon({ size = 24, color }: IconProps) {
   return (

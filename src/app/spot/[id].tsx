@@ -38,6 +38,7 @@ import {
   BUST_FACTOR_COLORS,
   BUST_FACTOR_LABELS,
   SURFACE_LABELS,
+  describeEditedFields,
   formatSpotTypes,
 } from "@/lib/spot-labels";
 import { reportReasonLabel } from "@/lib/spot-standards";
@@ -557,7 +558,7 @@ export default function SpotDetailScreen() {
                 spot.pendingEdit?.status === "pending" && {
                   icon: <ClockIcon size={13} color={colors.bust.medium} />,
                   title: "Edit waiting for review",
-                  body: "Everyone sees the current version until it’s approved.",
+                  body: `Waiting: ${describeEditedFields(spot.pendingEdit.changes)}. Everyone sees the current version until it’s approved.`,
                   // A banned owner can't open the editor, but can still take their edit back.
                   action: isBanned
                     ? {

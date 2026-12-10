@@ -1,6 +1,7 @@
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { describesWork } from "@convex/needsWork";
+import { UNREVIEWED_MOVE_LIMIT_M } from "@convex/spotEditChanges";
 import type { FunctionReturnType } from "convex/server";
 import { useMutation, useQuery } from "convex/react";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
@@ -131,16 +132,30 @@ function LoadedEditor({
       }
     : stagesEdit
       ? {
-          heading: edit?.status === "sent_back" ? "EDIT SENT BACK" : "EDITING A LIVE SPOT",
+          heading:
+            edit?.status === "sent_back"
+              ? "EDIT SENT BACK"
+              : edit
+                ? "EDIT WAITING FOR REVIEW"
+                : "EDITING A LIVE SPOT",
           message: edit?.status === "sent_back" ? edit.feedback?.message : undefined,
           context:
             edit?.status === "sent_back"
               ? undefined
-              : "Your changes go to review first. Everyone sees the current version until they’re approved.",
+              : edit
+                ? "Everyone sees the current version until it’s approved. Change anything below to update your edit."
+                : `Changes to the name, notes, photos, or a pin move of more than ${UNREVIEWED_MOVE_LIMIT_M} m go to review first. Everything else saves straight away.`,
           note: ownerNote,
           onNoteChange: setOwnerNote,
           submitLabel: "Send edit for review",
-          liveContent: spot,
+          liveContent: {
+            ...spot,
+            reviewedLocation: spot.reviewedLocation ?? {
+              latitude: spot.latitude,
+              longitude: spot.longitude,
+            },
+          },
+          waitingEditNote: edit?.status === "pending" ? (edit.ownerNote ?? "") : undefined,
           withdraw: edit
             ? {
                 label: edit.status === "sent_back" ? "Discard edit" : "Withdraw edit",
@@ -155,10 +170,17 @@ function LoadedEditor({
       spotId={spotId}
       // An open edit is what the owner was last working on, so the form starts from it.
       initialValues={spotToFormValues(
-        // Spelled out because the query omits fields the draft cleared, which would let the
-        // live values show through.
+        // Spelled out because the query omits notes the draft cleared, which would let the
+        // live notes show through.
         edit
-          ? { ...spot, ...edit, notes: edit.notes, surface: edit.surface, isPrivate: false }
+          ? {
+              ...spot,
+              name: edit.name,
+              notes: edit.notes,
+              photoIds: edit.photoIds,
+              photoUrls: edit.photoUrls,
+              ...edit.location,
+            }
           : { ...spot, photoIds: spot.photoIds },
       )}
       onCancel={() => router.back()}
