@@ -1,8 +1,9 @@
 import type { SpotEditChange } from "@convex/spotEditChanges";
-import type { ReactNode } from "react";
+import { Image } from "expo-image";
 import { Pressable, Text, View } from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
 
+import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
 import { distanceKm, formatDistance, type LatLng } from "@/lib/geo";
 import { darkMapStyle } from "@/theme/map-style";
@@ -46,54 +47,144 @@ export function EditVersionSwitch({
   );
 }
 
-/** An amber dot beside content the edit changes. */
-export function ChangeMark({
-  changed,
-  className,
-  children,
+type EditVersion = LatLng & { name: string; notes?: string };
+
+/** One row per field the edit changes, the live value struck through above the proposed one. */
+export function EditChangesTable({
+  changes,
+  live,
+  proposed,
 }: {
-  changed: boolean;
-  className?: string;
-  children: ReactNode;
+  changes: SpotEditChange[];
+  live: EditVersion;
+  proposed: EditVersion & {
+    photoUrls: string[];
+    addedPhotoUrls: string[];
+    removedPhotoUrls: string[];
+  };
 }) {
-  if (!changed) return <View className={className}>{children}</View>;
+  const content = (change: SpotEditChange) => {
+    switch (change) {
+      case "name":
+        return (
+          <>
+            <Was>{live.name}</Was>
+            <Text className="mt-0.5 font-sans-medium text-[14px] leading-normal text-ink">
+              {proposed.name}
+            </Text>
+          </>
+        );
+      case "notes":
+        return (
+          <>
+            {live.notes ? <Was clamp>{live.notes}</Was> : null}
+            {proposed.notes ? (
+              <Text className="mt-1 font-sans text-[14px] leading-relaxed text-ink">
+                {proposed.notes}
+              </Text>
+            ) : (
+              <Text className="mt-1 font-sans text-[14px] text-mute">Notes removed</Text>
+            )}
+          </>
+        );
+      case "photos": {
+        const kept = proposed.photoUrls.length - proposed.addedPhotoUrls.length;
+        return (
+          <>
+            <View className="flex-row flex-wrap gap-1.5">
+              {proposed.addedPhotoUrls.map((url) => (
+                <PhotoTile key={url} url={url} added />
+              ))}
+              {proposed.removedPhotoUrls.map((url) => (
+                <PhotoTile key={url} url={url} added={false} />
+              ))}
+            </View>
+            <Text className="mt-1.5 font-sans text-[12px] text-mute">
+              {[
+                proposed.addedPhotoUrls.length > 0 && `${proposed.addedPhotoUrls.length} added`,
+                proposed.removedPhotoUrls.length > 0 &&
+                  `${proposed.removedPhotoUrls.length} removed`,
+                kept > 0 && `${kept} unchanged`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              {proposed.addedPhotoUrls.length + proposed.removedPhotoUrls.length === 0
+                ? " · new order"
+                : ""}
+            </Text>
+          </>
+        );
+      }
+      case "location":
+        return (
+          <>
+            <Text className="mb-2 font-sans-medium text-[14px] text-ink">
+              Moved {formatDistance(distanceKm(live, proposed))}
+            </Text>
+            <PinMoveMap from={live} to={proposed} />
+          </>
+        );
+    }
+  };
   return (
-    <View className={cn("flex-row gap-2", className)}>
-      <View
-        accessible
-        accessibilityLabel="Changed"
-        className="mt-[7px] h-1.5 w-1.5 rounded-full bg-bust-medium"
-      />
-      <View className="flex-1">{children}</View>
-    </View>
+    <Card className="px-4 py-1">
+      {changes.map((change, i) => (
+        <View
+          key={change}
+          className={cn("flex-row gap-3 py-3", i > 0 && "border-t border-white/10")}
+        >
+          <Text className="w-16 pt-0.5 font-sans-medium text-[11px] text-mute">
+            {ROW_LABELS[change]}
+          </Text>
+          <View className="min-w-0 flex-1">{content(change)}</View>
+        </View>
+      ))}
+    </Card>
   );
 }
 
-/** One line naming everything the edit changes, so small changes aren't missed. */
-export function describeEditChanges(
-  changes: SpotEditChange[],
-  moved: { from: LatLng; to: LatLng },
-  photos: { added: number; removed: number },
-) {
-  const parts = changes.map((change) => {
-    switch (change) {
-      case "name":
-        return "name";
-      case "types":
-        return "type";
-      case "bustFactor":
-        return "bust factor";
-      case "surface":
-        return "surface";
-      case "notes":
-        return "notes";
-      case "location":
-        return `pin (moved ${formatDistance(distanceKm(moved.from, moved.to))})`;
-      case "photos":
-        return `photos (+${photos.added}, −${photos.removed})`;
-    }
-  });
-  return `Amber dots mark what changed: ${parts.join(", ")}.`;
+const ROW_LABELS: Record<SpotEditChange, string> = {
+  name: "NAME",
+  notes: "NOTES",
+  photos: "PHOTOS",
+  location: "PIN",
+};
+
+/** The live value an edit replaces. Long notes are cut short: the full new text sits below. */
+function Was({ clamp, children }: { clamp?: boolean; children: string }) {
+  return (
+    <Text
+      accessibilityLabel={`Was: ${children}`}
+      numberOfLines={clamp ? 2 : undefined}
+      className="font-sans text-[13px] leading-normal text-mute line-through"
+    >
+      {children}
+    </Text>
+  );
+}
+
+function PhotoTile({ url, added }: { url: string; added: boolean }) {
+  return (
+    <View
+      accessible
+      accessibilityLabel={added ? "Added photo" : "Removed photo"}
+      className={cn(
+        "h-[52px] w-[52px] overflow-hidden rounded-lg",
+        added && "border-2 border-bust-low/75",
+      )}
+    >
+      <Image
+        source={{ uri: url }}
+        contentFit="cover"
+        style={{ flex: 1, opacity: added ? 1 : 0.4 }}
+      />
+      {added ? null : (
+        <View className="absolute inset-0 items-center justify-center">
+          <Text className="font-sans-semibold text-[18px] text-bust-high">−</Text>
+        </View>
+      )}
+    </View>
+  );
 }
 
 const PIN_MAP_PADDING = 2.6;
@@ -101,7 +192,7 @@ const PIN_MAP_PADDING = 2.6;
 const MIN_PIN_MAP_DELTA = 0.003;
 
 /** A still map with the live pin hollow and the proposed one solid. */
-export function PinMoveMap({ from, to }: { from: LatLng; to: LatLng }) {
+function PinMoveMap({ from, to }: { from: LatLng; to: LatLng }) {
   return (
     <View
       accessible

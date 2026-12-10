@@ -5,14 +5,7 @@ import { useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import type { SpotEditChange } from "@convex/spotEditChanges";
-
-import {
-  ChangeMark,
-  describeEditChanges,
-  EditVersionSwitch,
-  PinMoveMap,
-} from "@/components/admin-edit-review";
+import { EditChangesTable, EditVersionSwitch } from "@/components/admin-edit-review";
 import { EvidencePhotos } from "@/components/evidence-photos";
 import { BackIcon, HammerIcon } from "@/components/icons";
 import { PhotoCarousel } from "@/components/photo-carousel";
@@ -285,8 +278,6 @@ export default function AdminSpotReviewScreen() {
   // What the screen shows: the proposed edit, unless the admin flipped to the live spot.
   const proposed = reviewingEdit && !showLive ? edit : null;
   const shown = proposed ?? spot;
-  const changed = (...fields: SpotEditChange[]) =>
-    proposed !== null && fields.some((field) => proposed.changes.includes(field));
   const versionRoute = { id: spot._id, version: String(spot.review.reviewVersion) };
 
   return (
@@ -299,20 +290,23 @@ export default function AdminSpotReviewScreen() {
         <PhotoCarousel urls={shown.photoUrls} spotName={shown.name} />
         <View className="px-5">
           {reviewingEdit ? (
-            <View className="mb-5">
+            <View className={proposed ? "mb-6" : "mb-5"}>
               <EditVersionSwitch
                 showLive={showLive}
                 onChange={(live) => setLiveFor(live ? (edit?.submittedAt ?? null) : null)}
               />
-              <Text className="mt-2.5 px-1 font-sans text-[12px] leading-relaxed text-mute">
-                {proposed
-                  ? describeEditChanges(
-                      proposed.changes,
-                      { from: spot, to: proposed },
-                      { added: proposed.addedPhotoCount, removed: proposed.removedPhotoCount },
-                    )
-                  : "What everyone sees on the map right now."}
-              </Text>
+              {proposed ? (
+                <>
+                  <Text className="mt-4 mb-2 px-1 font-sans-medium text-[11px] text-mute">
+                    WHAT CHANGED
+                  </Text>
+                  <EditChangesTable changes={proposed.changes} live={spot} proposed={proposed} />
+                </>
+              ) : (
+                <Text className="mt-2.5 px-1 font-sans text-[12px] leading-relaxed text-mute">
+                  What everyone sees on the map right now.
+                </Text>
+              )}
             </View>
           ) : null}
           <View className="flex-row items-center gap-2">
@@ -350,23 +344,18 @@ export default function AdminSpotReviewScreen() {
                           : "REVIEWED"}
             </Text>
           </View>
-          <ChangeMark changed={changed("name")} className="mt-2">
-            <Text className="font-sans-semibold text-[26px] tracking-tight text-ink">
-              {shown.name}
-            </Text>
-          </ChangeMark>
-          <ChangeMark changed={changed("types", "bustFactor", "surface")} className="mt-1">
-            <Text className="font-sans text-[13px] text-mute">
-              {formatSpotTypes(shown.types)} · {BUST_FACTOR_LABELS[shown.bustFactor]} bust
-              {shown.surface ? ` · ${SURFACE_LABELS[shown.surface]} surface` : ""}
-            </Text>
-          </ChangeMark>
-          <ChangeMark changed={changed("location")} className="mt-1">
-            <Text className="font-sans text-[12px] text-mute">
-              {shown.latitude.toFixed(5)}, {shown.longitude.toFixed(5)} · Added{" "}
-              {formatMonthYear(spot._creationTime)}
-            </Text>
-          </ChangeMark>
+          <Text className="mt-2 font-sans-semibold text-[26px] tracking-tight text-ink">
+            {shown.name}
+          </Text>
+          {/* Edits change these on the live spot directly, so both versions share them. */}
+          <Text className="mt-1 font-sans text-[13px] text-mute">
+            {formatSpotTypes(spot.types)} · {BUST_FACTOR_LABELS[spot.bustFactor]} bust
+            {spot.surface ? ` · ${SURFACE_LABELS[spot.surface]} surface` : ""}
+          </Text>
+          <Text className="mt-1 font-sans text-[12px] text-mute">
+            {shown.latitude.toFixed(5)}, {shown.longitude.toFixed(5)} · Added{" "}
+            {formatMonthYear(spot._creationTime)}
+          </Text>
           {/* The standards remove unskateable spots, so a consented fixer-upper must be visible here. */}
           {spot.needsWork ? (
             <View className="mt-2 flex-row items-center gap-1.5">
@@ -377,20 +366,9 @@ export default function AdminSpotReviewScreen() {
             </View>
           ) : null}
           {shown.notes ? (
-            <ChangeMark changed={changed("notes")} className="mt-4">
-              <Text className="font-sans text-[14px] leading-relaxed text-ink/90">
-                {shown.notes}
-              </Text>
-            </ChangeMark>
-          ) : changed("notes") ? (
-            <ChangeMark changed className="mt-4">
-              <Text className="font-sans text-[14px] text-mute">Notes removed</Text>
-            </ChangeMark>
-          ) : null}
-          {proposed && changed("location") ? (
-            <ChangeMark changed className="mt-4">
-              <PinMoveMap from={spot} to={proposed} />
-            </ChangeMark>
+            <Text className="mt-4 font-sans text-[14px] leading-relaxed text-ink/90">
+              {shown.notes}
+            </Text>
           ) : null}
           {reviewingEdit && (edit.ownerNote || edit.feedback) ? (
             <>
