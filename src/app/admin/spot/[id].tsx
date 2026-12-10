@@ -146,6 +146,7 @@ export default function AdminSpotReviewScreen() {
                 "Couldn't finish review",
                 "The spot may have changed while you were looking at it. Check it again, then retry.",
               );
+              setLiveFor(shownBefore);
               setWorking(false);
             }
           },
