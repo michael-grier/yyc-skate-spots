@@ -13,6 +13,9 @@ module.exports = {
     "<rootDir>/jest.setup.js",
   ],
   testMatch: ["<rootDir>/src/**/*.test.tsx"],
+  // A suite's first test pays for its cold module loads. With an empty transform cache and
+  // every suite running in parallel, that has taken over 11 s, so 5 s failed at random.
+  testTimeout: 30_000,
   moduleNameMapper: {
     // Specific before generic, mirroring tsconfig paths: @/assets lives at
     // the repo root, everything else under @/ is src/.

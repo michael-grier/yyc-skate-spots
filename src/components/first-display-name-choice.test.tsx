@@ -16,8 +16,8 @@ jest.mock("convex/react", () => ({
 }));
 
 const unnamed = {
-  displayName: "Anonymous Skater 123456",
-  anonymousName: "Anonymous Skater 123456",
+  displayName: "Skater 123456",
+  anonymousName: "Skater 123456",
   hasChosenName: false,
 };
 
@@ -33,10 +33,10 @@ test("asks a new account to choose its provider name or stay anonymous", async (
   expect(screen.queryByRole("button", { name: /^Cancel$/ })).toBeNull();
   await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
   expect(mockSignOut).toHaveBeenCalled();
-  await fireEvent.press(screen.getByRole("button", { name: "Use Anonymous Skater 123456" }));
-  expect(screen.getByLabelText("Display name")).toHaveDisplayValue("Anonymous Skater 123456");
+  await fireEvent.press(screen.getByRole("button", { name: "Use Skater 123456" }));
+  expect(screen.getByLabelText("Display name")).toHaveDisplayValue("Skater 123456");
   await fireEvent.press(screen.getByRole("button", { name: "Save name" }));
-  expect(mockSetDisplayName).toHaveBeenCalledWith({ displayName: "Anonymous Skater 123456" });
+  expect(mockSetDisplayName).toHaveBeenCalledWith({ displayName: "Skater 123456" });
 });
 
 test("stays hidden when signed out or after a name is chosen", async () => {

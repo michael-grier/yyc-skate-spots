@@ -23,7 +23,7 @@ export function anonymousDisplayName(userIdentifier: string) {
   for (const char of userIdentifier) {
     hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193) >>> 0;
   }
-  return `Anonymous Skater ${100000 + (hash % 900000)}`;
+  return `Skater ${100000 + (hash % 900000)}`;
 }
 
 /** Provider and legacy names must never turn an email fallback into a public byline. */
