@@ -122,7 +122,10 @@ describe("spot moderation", () => {
       attentionReason: "edited",
       openReportCount: 0,
     });
-    expect(await t.query(api.spots.list, {})).toEqual([]);
+    // The edit waits on the side; the live version stays on the map.
+    const [live] = await t.query(api.spots.list, {});
+    expect(live?._id).toBe(id);
+    expect(live?.notes).toBeUndefined();
   });
 
   test("unnamed contributors appear under one anonymous name to the public and admins", async () => {

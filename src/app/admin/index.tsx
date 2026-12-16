@@ -35,6 +35,10 @@ function reviewLabel(spot: QueueSpot) {
   if (spot.review.openReportCount > 0) {
     return `${spot.review.openReportCount} report${spot.review.openReportCount === 1 ? "" : "s"}`;
   }
+  if (spot.editStatus === "pending") {
+    // A live spot, so this mustn't read like the old edits that took a spot down.
+    return "Edit proposed";
+  }
   if (spot.review.needsReview) {
     return spot.review.attentionReason === "resubmitted"
       ? "Resubmitted"
@@ -42,7 +46,8 @@ function reviewLabel(spot: QueueSpot) {
         ? "Edited"
         : "New";
   }
-  return spot.workSubmitted ? "Work submitted" : "Reviewed";
+  if (spot.workSubmitted) return "Work submitted";
+  return spot.editStatus === "sent_back" ? "Edit sent back" : "Reviewed";
 }
 
 // Reports on a spot sent back for changes wait for the resubmission.
@@ -57,6 +62,7 @@ function needsDecision(spot: QueueSpot) {
 
 function reviewColor(spot: QueueSpot) {
   if (spot.publicationStatus === "needs_changes") return colors.mute;
+  if (spot.editStatus === "sent_back" && !needsDecision(spot)) return colors.mute;
   if (spot.review.openReportCount > 0) return colors.bust.high;
   if (needsDecision(spot)) return colors.bust.medium;
   return colors.bust.low;

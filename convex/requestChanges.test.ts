@@ -36,19 +36,23 @@ async function pendingSpot({ asAlice }: ReturnType<typeof setup>) {
 
 describe("review state", () => {
   test("reports wait while a spot is sent back, and otherwise decide the reason", () => {
-    expect(reviewAttention("pending", 0, "new")).toEqual({
+    expect(reviewAttention("pending", 0, "new", false)).toEqual({
       needsReview: true,
       attentionReason: "new",
     });
-    expect(reviewAttention("published", 2, "edited")).toEqual({
+    expect(reviewAttention("published", 2, "edited", false)).toEqual({
       needsReview: true,
       attentionReason: "reported",
     });
-    expect(reviewAttention("needs_changes", 2, "new")).toEqual({
+    expect(reviewAttention("needs_changes", 2, "new", false)).toEqual({
       needsReview: false,
       attentionReason: "new",
     });
-    expect(reviewAttention("published", 0, "resubmitted").needsReview).toBe(false);
+    expect(reviewAttention("published", 0, "resubmitted", false).needsReview).toBe(false);
+    expect(reviewAttention("published", 0, "edited", true)).toEqual({
+      needsReview: true,
+      attentionReason: "edited",
+    });
   });
 
   test("rows from before submissionReason recover it from their submission time", () => {
@@ -130,12 +134,12 @@ describe("request changes", () => {
 
   test("reports wait for the resubmission, then come back first", async () => {
     const harness = setup();
-    const { asAlice, asBob, asAdmin } = harness;
+    const { t, asAlice, asBob, asAdmin } = harness;
     const id = await pendingSpot(harness);
     await asAdmin.mutation(api.moderation.markMeetsStandards, { spotId: id });
     await asBob.mutation(api.reports.create, { spotId: id, reason: "not_a_spot" });
-    // An in-place edit takes the spot back to pending with its report still open.
-    await asAlice.mutation(api.spots.update, { ...SPOT, id, notes: "Edited" });
+    // Before staged edits, an edit took a reported spot back to pending with its report open.
+    await t.run((ctx) => ctx.db.patch("spots", id, { publicationStatus: "pending" }));
 
     await asAdmin.mutation(api.moderation.requestChanges, { spotId: id, message: MESSAGE });
     expect((await asAdmin.query(api.moderation.getSpot, { id }))?.review).toMatchObject({

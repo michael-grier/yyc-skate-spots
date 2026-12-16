@@ -2,6 +2,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
 import { deleteReport } from "./reportPhotos";
+import { spotEditFor } from "./spotEditModel";
 
 export const MAX_OPEN_REPORTS_PER_SPOT = 20;
 
@@ -38,15 +39,17 @@ type ReviewFields = Partial<
 /**
  * What the admin queue shows for a spot. Reports on a spot sent back for changes wait for the
  * resubmission, so the admin still sees them then and reporters hear only the final outcome.
+ * A live spot's staged edit needs review too; one sent back waits on its owner.
  */
 export function reviewAttention(
   status: PublicationStatus,
   openReportCount: number,
   submissionReason: SubmissionReason,
+  editPending: boolean,
 ) {
   const reportsWaiting = openReportCount > 0 && status !== "needs_changes";
   return {
-    needsReview: status === "pending" || reportsWaiting,
+    needsReview: status === "pending" || reportsWaiting || editPending,
     attentionReason: reportsWaiting ? ("reported" as const) : submissionReason,
   };
 }
@@ -102,9 +105,9 @@ export function assertReviewVersion(
 }
 
 /**
- * The only writer of needsReview and attentionReason. Derives both from the spot's status and
- * open reports, applies `fields`, and bumps the review version. Call after any change to a
- * non-private spot's status, reports, or submission.
+ * The only writer of needsReview and attentionReason. Derives both from the spot's status, open
+ * reports and staged edit, applies `fields`, and bumps the review version. Call after any change
+ * to a non-private spot's status, reports, submission or edit.
  */
 export async function syncReviewState(
   ctx: MutationCtx,
@@ -133,7 +136,13 @@ export async function syncReviewState(
   ).length;
   const submissionReason =
     fields.submissionReason ?? (moderation ? legacySubmissionReason(moderation) : "new");
-  const attention = reviewAttention(status, openReportCount, submissionReason);
+  const edit = await spotEditFor(ctx, spotId);
+  const attention = reviewAttention(
+    status,
+    openReportCount,
+    submissionReason,
+    edit?.status === "pending",
+  );
   const state = {
     ...fields,
     ...attention,

@@ -1,4 +1,5 @@
 import type { Doc } from "@convex/_generated/dataModel";
+import type { SpotEditChange } from "@convex/spotEditChanges";
 
 import { colors } from "@/theme/colors";
 
@@ -54,4 +55,24 @@ export const SURFACE_LABELS: Record<Surface, string> = {
 /** "Ledge · Stairs" for subtitles and preview cards. */
 export function formatSpotTypes(types: SpotType[]) {
   return types.map((type) => SPOT_TYPE_LABELS[type]).join(" · ");
+}
+
+/** A field an edit to a live spot changes, whether it waits for review or goes live at once. */
+export type EditedField = SpotEditChange | "types" | "bustFactor" | "surface";
+
+const EDITED_FIELD_LABELS: Record<EditedField, string> = {
+  name: "name",
+  notes: "notes",
+  photos: "photos",
+  location: "pin",
+  types: "type",
+  bustFactor: "bust factor",
+  surface: "surface",
+};
+
+/** Names edited fields in a sentence, such as "name, notes and pin". */
+export function describeEditedFields(fields: readonly EditedField[]) {
+  const words = fields.map((field) => EDITED_FIELD_LABELS[field]);
+  const last = words.pop();
+  return words.length > 0 ? `${words.join(", ")} and ${last}` : (last ?? "");
 }

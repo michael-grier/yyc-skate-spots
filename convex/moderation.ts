@@ -1,6 +1,6 @@
 import { v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
-import { mutation, type QueryCtx, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { type MutationCtx, mutation, type QueryCtx, query } from "./_generated/server";
 import {
   requireAdmin,
   requireIdentity,
@@ -23,13 +23,23 @@ import {
   syncReviewState,
 } from "./moderationModel";
 import { insertNotice } from "./noticeModel";
+import { describesWork } from "./needsWork";
 import { contributorName, type profileFor } from "./profileModel";
 import { clearSpotWork, spotWorkFor } from "./spotWorkModel";
+import { spotEditChanges } from "./spotEditChanges";
+import { spotEditFor } from "./spotEditModel";
 import { reportReason } from "./schema";
-import { MAX_SPOTS_LISTED, releasePhotos, scheduleSpotDeletion } from "./spots";
+import { discardSpotEdit, MAX_SPOTS_LISTED, releasePhotos, scheduleSpotDeletion } from "./spots";
 
 const MAX_REMOVAL_TEXT_LENGTH = 500;
 const MAX_ELIGIBLE_CONTRIBUTORS = 100;
+
+/** Storage URLs for the photos that still exist, in order. */
+async function photoUrls(ctx: QueryCtx, photoIds: Id<"_storage">[]) {
+  return (await Promise.all(photoIds.map((id) => ctx.storage.getUrl(id)))).filter(
+    (url): url is string => url !== null,
+  );
+}
 
 /** Admins see the public name. Unnamed seed fixtures have no account to derive one from. */
 async function creatorLabel(
@@ -152,11 +162,15 @@ export const listSpots = query({
     const profiles = new Map<string, ReturnType<typeof profileFor>>();
     // Indexed lookups keep metadata aligned with the selected spots even after
     // the moderation tables grow beyond the queue's display limit.
-    const [moderationRows, contributorRows, workRows] = await Promise.all([
+    const [moderationRows, contributorRows, workRows, editRows] = await Promise.all([
       Promise.all(activeSpots.map((spot) => spotModerationFor(ctx, spot._id))),
       Promise.all(creatorIdentifiers.map((identifier) => userModerationFor(ctx, identifier))),
       Promise.all(activeSpots.map((spot) => (spot.needsWork ? spotWorkFor(ctx, spot._id) : null))),
+      Promise.all(activeSpots.map((spot) => spotEditFor(ctx, spot._id))),
     ]);
+    const editStatusBySpot = new Map(
+      editRows.filter((row) => row !== null).map((row) => [row.spotId, row.status]),
+    );
     const pendingWorkSpots = new Set(
       workRows.flatMap((row) => (row && row.acceptedAt === undefined ? [row.spotId] : [])),
     );
@@ -179,14 +193,18 @@ export const listSpots = query({
           ...spot
         }) => {
           const contributor = contributorByIdentifier.get(createdBy);
+          const editStatus = editStatusBySpot.get(spot._id) ?? null;
           return {
             ...spot,
             creatorName: await creatorLabel(ctx, createdBy, spot.createdByName, profiles),
             creatorRemovalCount: contributor?.confirmedRemovalCount ?? 0,
             creatorIsBanned: contributor?.isBanned ?? false,
             creatorModerationId: contributor?._id ?? null,
-            canAddAdminPhotos: allowAdminPhotos === true && photoIds.length === 0,
+            // addAdminPhotos refuses while an edit is open.
+            canAddAdminPhotos:
+              allowAdminPhotos === true && photoIds.length === 0 && editStatus === null,
             workSubmitted: pendingWorkSpots.has(spot._id),
+            editStatus,
             previewPhotoUrl: photoIds.length > 0 ? await ctx.storage.getUrl(photoIds[0]) : null,
             review: reviewState({ ...spot, photoIds, createdBy }, moderationBySpot.get(spot._id)),
           };
@@ -207,7 +225,7 @@ export const getSpot = query({
     if (!spot || spot.deletionRequested || spot.publicationStatus === "private") {
       return null;
     }
-    const [moderation, contributor, reports, work] = await Promise.all([
+    const [moderation, contributor, reports, work, edit] = await Promise.all([
       ctx.db
         .query("spotModeration")
         .withIndex("by_spotId", (q) => q.eq("spotId", spot._id))
@@ -219,16 +237,13 @@ export const getSpot = query({
         .order("desc")
         .take(MAX_OPEN_REPORTS_PER_SPOT),
       spotWorkFor(ctx, spot._id),
+      spotEditFor(ctx, spot._id),
     ]);
-    const photoUrls = (
-      await Promise.all(spot.photoIds.map((photoId) => ctx.storage.getUrl(photoId)))
-    ).filter((url): url is string => url !== null);
+    const livePhotoUrls = await photoUrls(ctx, spot.photoIds);
     const fix = work && {
       _id: work._id,
       submitterName: await creatorLabel(ctx, work.submittedBy, undefined),
-      photoUrls: (await Promise.all(work.photoIds.map((id) => ctx.storage.getUrl(id)))).filter(
-        (url): url is string => url !== null,
-      ),
+      photoUrls: await photoUrls(ctx, work.photoIds),
     };
     // Owner notification metadata must also stay out of the admin detail response.
     const {
@@ -242,14 +257,39 @@ export const getSpot = query({
     } = spot;
     return {
       ...fields,
-      photoUrls,
-      canAddAdminPhotos: spot.allowAdminPhotos === true && spot.photoIds.length === 0,
+      photoUrls: livePhotoUrls,
+      canAddAdminPhotos:
+        spot.allowAdminPhotos === true && spot.photoIds.length === 0 && edit === null,
       // Request changes is only for spots that aren't live; rollout-era rows resolve here.
       isLive: await spotIsPublished(ctx, spot),
       review: {
         ...reviewState(spot, moderation ?? undefined),
         requestedChanges: moderation?.requestedChanges ?? null,
         ownerNote: moderation?.ownerNote ?? null,
+      },
+      pendingEdit: edit && {
+        status: edit.status,
+        submittedAt: edit.submittedAt,
+        ownerNote: edit.ownerNote ?? null,
+        feedback: edit.feedback ?? null,
+        changes: spotEditChanges(spot, edit),
+        name: edit.name,
+        notes: edit.notes,
+        // The pin the spot would have, which is the live one unless the edit moves it.
+        latitude: edit.location?.latitude ?? spot.latitude,
+        longitude: edit.location?.longitude ?? spot.longitude,
+        photoUrls: await photoUrls(ctx, edit.photoIds),
+        addedPhotoUrls: await photoUrls(
+          ctx,
+          edit.photoIds.filter((id) => !spot.photoIds.includes(id)),
+        ),
+        removedPhotoUrls: await photoUrls(
+          ctx,
+          spot.photoIds.filter((id) => !edit.photoIds.includes(id)),
+        ),
+        // approveEdit refuses these; the screen says why, since production hides the reason.
+        dropsWorkDetails:
+          spot.needsWork === true && !describesWork(edit.notes, edit.photoIds.length),
       },
       // A pending fix needs a decision; an approved one is public, so admins can still take it down.
       approvedFix:
@@ -272,14 +312,23 @@ export const getSpot = query({
           _creationTime,
           reason,
           details,
-          photoUrls: (
-            await Promise.all((photoIds ?? []).map((id) => ctx.storage.getUrl(id)))
-          ).filter((url): url is string => url !== null),
+          photoUrls: await photoUrls(ctx, photoIds ?? []),
         })),
       ),
     };
   },
 });
+
+/** The admin's message when sending a spot or an edit back, trimmed and length-checked. */
+function contributorMessage(raw: string) {
+  const message = raw.trim();
+  if (message.length < MIN_CHANGES_MESSAGE_LENGTH || message.length > MAX_CHANGES_MESSAGE_LENGTH) {
+    throw new Error(
+      `Tell the contributor what to change in ${MIN_CHANGES_MESSAGE_LENGTH}–${MAX_CHANGES_MESSAGE_LENGTH} characters.`,
+    );
+  }
+  return message;
+}
 
 /** Clears open reports and records that the current version passed review. */
 export const markMeetsStandards = mutation({
@@ -352,15 +401,7 @@ export const requestChanges = mutation({
     if (spot.publicationStatus === "needs_changes" || (await spotIsPublished(ctx, spot))) {
       throw new Error("Only a spot waiting for review can be sent back for changes.");
     }
-    const message = args.message.trim();
-    if (
-      message.length < MIN_CHANGES_MESSAGE_LENGTH ||
-      message.length > MAX_CHANGES_MESSAGE_LENGTH
-    ) {
-      throw new Error(
-        `Tell the contributor what to change in ${MIN_CHANGES_MESSAGE_LENGTH}–${MAX_CHANGES_MESSAGE_LENGTH} characters.`,
-      );
-    }
+    const message = contributorMessage(args.message);
     const at = Date.now();
     await ctx.db.patch("spots", spot._id, { publicationStatus: "needs_changes" });
     await syncReviewState(ctx, spot._id, {
@@ -378,6 +419,113 @@ export const requestChanges = mutation({
         message,
       });
     }
+    return null;
+  },
+});
+
+/** Loads a live spot's edit that is waiting for review, for a decision on it. */
+async function pendingEditFor(
+  ctx: MutationCtx,
+  spotId: Id<"spots">,
+  expectedReviewVersion: number | undefined,
+) {
+  const spot = await ctx.db.get("spots", spotId);
+  if (!spot || spot.deletionRequested || spot.publicationStatus === "private") {
+    throw new Error("Spot not found.");
+  }
+  assertReviewVersion(await spotModerationFor(ctx, spot._id), expectedReviewVersion);
+  const edit = await spotEditFor(ctx, spot._id);
+  if (edit?.status !== "pending") {
+    throw new Error("This spot has no edit waiting for review.");
+  }
+  return { spot, edit };
+}
+
+/**
+ * Puts a staged edit live. Settings stay as the live spot has them, and reports stay open,
+ * since approving an edit isn't a decision on them.
+ */
+export const approveEdit = mutation({
+  args: { spotId: v.id("spots"), expectedReviewVersion: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const identity = await requireAdmin(ctx);
+    const { spot, edit } = await pendingEditFor(ctx, args.spotId, args.expectedReviewVersion);
+    // The owner can tag the live spot after staging, and the edit must still show what to fix.
+    if (spot.needsWork && !describesWork(edit.notes, edit.photoIds.length)) {
+      throw new Error(
+        "The spot is tagged as needing work, and this edit drops the notes and photos that show it. Send it back instead.",
+      );
+    }
+    const {
+      _id: _editId,
+      _creationTime: _editCreationTime,
+      spotId: _spotId,
+      createdBy: _editCreatedBy,
+      status: _status,
+      submittedAt: _submittedAt,
+      ownerNote: _ownerNote,
+      feedback: _feedback,
+      location,
+      ...content
+    } = edit;
+    // The live notes go too, so an edit that cleared them clears them live.
+    const { _id, _creationTime, notes: _notes, reviewedLocation, ...live } = spot;
+    const kept = new Set(content.photoIds);
+    await releasePhotos(
+      ctx,
+      spot.photoIds.filter((photoId) => !kept.has(photoId)),
+    );
+    await ctx.db.replace("spots", spot._id, {
+      ...live,
+      ...content,
+      ...location,
+      // An approved move is a reviewed pin. Otherwise earlier nudges still count toward the next.
+      ...(location || !reviewedLocation ? {} : { reviewedLocation }),
+      allowAdminPhotos: live.allowAdminPhotos === true && content.photoIds.length === 0,
+      adminPhotosUnseen: content.photoIds.length > 0 && live.adminPhotosUnseen === true,
+    });
+    await ctx.db.delete("spotEdits", edit._id);
+    if (spot.createdBy !== identity.tokenIdentifier) {
+      await insertNotice(ctx, {
+        recipient: spot.createdBy,
+        kind: "edit_published",
+        spotId: spot._id,
+        spotName: content.name,
+      });
+    }
+    await syncReviewState(ctx, spot._id, {
+      reviewedAt: Date.now(),
+      reviewedBy: identity.tokenIdentifier,
+    });
+    return null;
+  },
+});
+
+/** Returns a staged edit to its owner with a message. The live spot stays as it is, no strike. */
+export const sendEditBack = mutation({
+  args: {
+    spotId: v.id("spots"),
+    expectedReviewVersion: v.optional(v.number()),
+    message: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const identity = await requireAdmin(ctx);
+    const { spot, edit } = await pendingEditFor(ctx, args.spotId, args.expectedReviewVersion);
+    const message = contributorMessage(args.message);
+    await ctx.db.patch("spotEdits", edit._id, {
+      status: "sent_back",
+      feedback: { message, at: Date.now() },
+    });
+    if (spot.createdBy !== identity.tokenIdentifier) {
+      await insertNotice(ctx, {
+        recipient: spot.createdBy,
+        kind: "edit_sent_back",
+        spotId: spot._id,
+        spotName: spot.name,
+        message,
+      });
+    }
+    await syncReviewState(ctx, spot._id);
     return null;
   },
 });
@@ -413,6 +561,7 @@ export const removeSpot = mutation({
     const wasLive = await spotIsPublished(ctx, spot);
     const reports = await clearSpotModeration(ctx, spot._id);
     await clearSpotWork(ctx, spot._id);
+    await discardSpotEdit(ctx, spot);
     await releasePhotos(ctx, spot.photoIds);
     await scheduleSpotDeletion(ctx, spot._id);
 

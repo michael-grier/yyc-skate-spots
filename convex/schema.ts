@@ -51,7 +51,32 @@ export const noticeKind = v.union(
   v.literal("report_kept"),
   v.literal("report_removed"),
   v.literal("spot_changes_requested"),
+  v.literal("edit_published"),
+  v.literal("edit_sent_back"),
 );
+
+// The content an owner's edit to a live spot can't change without review, since free text and
+// photos can be harmful once public. A big pin move is reviewed too; see spotEdits.
+export const reviewedContent = {
+  name: v.string(),
+  notes: v.optional(v.string()),
+  // Bounded by MAX_PHOTOS in convex/spots.ts, so an array is safe here.
+  photoIds: v.array(v.id("_storage")),
+};
+
+const latLng = v.object({ latitude: v.number(), longitude: v.number() });
+
+// What an owner submits about a spot.
+export const spotContent = {
+  ...reviewedContent,
+  // Most real spots have more than one obstacle (a plaza with ledges and
+  // a stair set), so a spot carries every type that applies.
+  types: v.array(spotType),
+  bustFactor,
+  surface: v.optional(surface),
+  latitude: v.number(),
+  longitude: v.number(),
+};
 
 // Why a spot was last put in front of an admin, apart from any reports on it.
 export const submissionReason = v.union(
@@ -75,17 +100,7 @@ export default defineSchema({
   }).index("by_userIdentifier", ["userIdentifier"]),
 
   spots: defineTable({
-    name: v.string(),
-    // Most real spots have more than one obstacle (a plaza with ledges and
-    // a stair set), so a spot carries every type that applies.
-    types: v.array(spotType),
-    bustFactor,
-    surface: v.optional(surface),
-    notes: v.optional(v.string()),
-    latitude: v.number(),
-    longitude: v.number(),
-    // Bounded by MAX_PHOTOS in convex/spots.ts, so an array is safe here.
-    photoIds: v.array(v.id("_storage")),
+    ...spotContent,
     // Permission is owner-controlled; absent on older spots means no consent.
     allowAdminPhotos: v.optional(v.boolean()),
     adminPhotosAddedAt: v.optional(v.number()),
@@ -115,6 +130,10 @@ export default defineSchema({
     // Hides a deleted spot while its unbounded favorite rows are removed in
     // scheduled batches. The final batch physically deletes this document.
     deletionRequested: v.optional(v.boolean()),
+    // Where the pin was before its owner nudged it without review. Later moves are measured
+    // from here, so small nudges can't add up to an unreviewed big one. Absent means the
+    // pin is where it was last reviewed.
+    reviewedLocation: v.optional(latLng),
   })
     .index("by_createdBy", ["createdBy"])
     .index("by_createdBy_and_deletionRequested", ["createdBy", "deletionRequested"]),
@@ -136,6 +155,26 @@ export default defineSchema({
     storageId: v.id("_storage"),
     spotId: v.id("spots"),
   }).index("by_storageId", ["storageId"]),
+
+  // The reviewed part of an owner's edit to their live spot, waiting while the live spot stays
+  // as it is. At most one per spot. Its photos are claimed for the spot in spotPhotos alongside
+  // the live ones. The rest of the edit (types, bust factor, surface, small pin nudges) and
+  // settings apply to the live spot straight away.
+  spotEdits: defineTable({
+    spotId: v.id("spots"),
+    // Always the spot's owner.
+    createdBy: v.string(),
+    ...reviewedContent,
+    // Only when the edit moves the pin further than an owner may without review.
+    location: v.optional(latLng),
+    // "sent_back" waits on the owner to revise or discard it.
+    status: v.union(v.literal("pending"), v.literal("sent_back")),
+    submittedAt: v.number(),
+    ownerNote: v.optional(v.string()),
+    // The admin's last Send edit back message, kept through a revision so the next review
+    // shows it beside the owner's note.
+    feedback: v.optional(v.object({ message: v.string(), at: v.number() })),
+  }).index("by_spotId", ["spotId"]),
 
   // Photos of a fix someone made to a tagged spot. A spot has at most one row: pending
   // until an admin decides, then kept (with acceptedAt) as the credit for the approved

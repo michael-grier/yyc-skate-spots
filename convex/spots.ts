@@ -17,12 +17,15 @@ import {
   recordNewSpotModeration,
   spotIsPublished,
   spotModerationFor,
+  syncReviewState,
 } from "./moderationModel";
 import { PRIVATE_SPOTS_PER_PUBLISHED, privateSpotAllowance } from "./privateSpots";
 import { describesWork } from "./needsWork";
 import { contributorName, type profileFor } from "./profileModel";
 import { clearSpotWork, spotWorkFor } from "./spotWorkModel";
-import { bustFactor, spotType, surface } from "./schema";
+import { reviewedMove, spotEditChanges } from "./spotEditChanges";
+import { spotEditFor } from "./spotEditModel";
+import { spotContent } from "./schema";
 
 // Caps chosen so a spot document stays far under Convex's 1MB limit and
 // the add-spot form has concrete limits to enforce.
@@ -37,14 +40,7 @@ const FAVORITE_DELETE_BATCH_SIZE = 100;
 // Everything a submitter provides; ownership fields are always derived
 // server-side from the authenticated identity, never accepted as args.
 const spotFields = v.object({
-  name: v.string(),
-  types: v.array(spotType),
-  bustFactor,
-  surface: v.optional(surface),
-  notes: v.optional(v.string()),
-  latitude: v.number(),
-  longitude: v.number(),
-  photoIds: v.array(v.id("_storage")),
+  ...spotContent,
   allowAdminPhotos: v.optional(v.boolean()),
   // Optional so clients from before private spots keep submitting public ones.
   visibility: v.optional(v.union(v.literal("public"), v.literal("private"))),
@@ -212,6 +208,23 @@ export async function scheduleSpotDeletion(ctx: MutationCtx, spotId: Id<"spots">
   await ctx.scheduler.runAfter(0, internal.spots.removeFavoriteBatch, { spotId });
 }
 
+/**
+ * Drops a spot's staged edit and the photos only it used. Every path that removes a spot calls
+ * this before releasing the live photos, so no draft photo is left behind in storage.
+ * Returns whether there was an edit, so the caller knows to sync review state.
+ */
+export async function discardSpotEdit(ctx: MutationCtx, spot: Doc<"spots">) {
+  const edit = await spotEditFor(ctx, spot._id);
+  if (!edit) return false;
+  const live = new Set(spot.photoIds);
+  await releasePhotos(
+    ctx,
+    edit.photoIds.filter((photoId) => !live.has(photoId)),
+  );
+  await ctx.db.delete("spotEdits", edit._id);
+  return true;
+}
+
 /** The first owner photo, or for a spot with none, the first photo of its approved fix. */
 async function previewPhotoUrl(ctx: QueryCtx, spot: Doc<"spots">) {
   if (spot.photoIds.length > 0) return await ctx.storage.getUrl(spot.photoIds[0]);
@@ -266,6 +279,7 @@ export const list = query({
           deletionRequested: _deletionRequested,
           needsWork,
           workCompletedAt: _workCompletedAt,
+          reviewedLocation: _reviewedLocation,
           ...spot
         } = fullSpot;
         return {
@@ -320,6 +334,7 @@ export const mine = query({
           latitude: spot.latitude,
           longitude: spot.longitude,
           adminPhotosUnseen: spot.adminPhotosUnseen ?? false,
+          editStatus: (await spotEditFor(ctx, spot._id))?.status ?? null,
         })),
     );
     return [
@@ -422,6 +437,7 @@ export const get = query({
           ? ("mine" as const)
           : ("other" as const)
         : null;
+    const edit = isOwner ? await spotEditFor(ctx, spot._id) : null;
     const {
       photoIds,
       allowAdminPhotos,
@@ -432,6 +448,7 @@ export const get = query({
       deletionRequested: _deletionRequested,
       needsWork,
       workCompletedAt,
+      reviewedLocation,
       ...publicFields
     } = spot;
     return {
@@ -455,11 +472,31 @@ export const get = query({
       changesRequested: needsChanges
         ? ((await spotModerationFor(ctx, spot._id))?.requestedChanges ?? null)
         : null,
+      // The owner's staged edit, for the status on the spot page and the editor's starting values.
+      pendingEdit: edit && {
+        status: edit.status,
+        feedback: edit.feedback ?? null,
+        ownerNote: edit.ownerNote ?? null,
+        changes: spotEditChanges(spot, edit),
+        name: edit.name,
+        notes: edit.notes,
+        location: edit.location ?? null,
+        photoIds: edit.photoIds,
+        // Parallel to photoIds, which the editor pairs them with.
+        photoUrls: await Promise.all(
+          edit.photoIds.map(async (photoId) => (await ctx.storage.getUrl(photoId)) ?? ""),
+        ),
+      },
       ...(isOwner
         ? {
             allowAdminPhotos: allowAdminPhotos ?? false,
             adminPhotosAddedAt,
             adminPhotosUnseen: adminPhotosUnseen ?? false,
+            // The editor measures a pin move from here to say whether it goes to review.
+            reviewedLocation: reviewedLocation ?? {
+              latitude: spot.latitude,
+              longitude: spot.longitude,
+            },
           }
         : {}),
     };
@@ -568,16 +605,26 @@ export const update = mutation({
       await assertPrivateAllowance(ctx, identity.tokenIdentifier, id);
     }
     await assertPhotosUnclaimed(ctx, fields.photoIds, id);
-    const before = new Set(existing.photoIds);
+    const edit = await spotEditFor(ctx, id);
+    // An admin's own edits skip review, as their new spots do.
+    if (!isPrivate && identity.role !== "admin" && (await spotIsPublished(ctx, existing))) {
+      await stageEdit(ctx, existing, edit, fields, ownerNote, identity.tokenIdentifier);
+      return null;
+    }
+    // Saving in place settles any staged edit, so the spot owns the photos of both.
+    const owned = new Set([...existing.photoIds, ...(edit?.photoIds ?? [])]);
     const after = new Set(fields.photoIds);
-    const added = fields.photoIds.filter((photoId) => !before.has(photoId));
+    const added = fields.photoIds.filter((photoId) => !owned.has(photoId));
     await consumeUploads(ctx, identity.tokenIdentifier, added);
     await claimPhotos(ctx, added, id);
     // Photos dropped from the spot would otherwise be orphaned in storage.
     await releasePhotos(
       ctx,
-      existing.photoIds.filter((photoId) => !after.has(photoId)),
+      [...owned].filter((photoId) => !after.has(photoId)),
     );
+    if (edit) {
+      await ctx.db.delete("spotEdits", edit._id);
+    }
     // replace, not patch: an omitted optional field (notes, surface) must
     // clear the stored value, and patch leaves absent keys untouched.
     await ctx.db.replace("spots", id, {
@@ -623,6 +670,123 @@ export const update = mutation({
   },
 });
 
+/** Whether a save would store the same staged edit again, note included. */
+function sameEdit(
+  edit: Doc<"spotEdits">,
+  content: Pick<Doc<"spotEdits">, "name" | "notes" | "photoIds" | "location">,
+  ownerNote: string | undefined,
+) {
+  return (
+    edit.name === content.name &&
+    (edit.notes ?? "") === (content.notes ?? "") &&
+    edit.photoIds.join() === content.photoIds.join() &&
+    edit.location?.latitude === content.location?.latitude &&
+    edit.location?.longitude === content.location?.longitude &&
+    (edit.ownerNote ?? "") === (ownerNote ?? "")
+  );
+}
+
+/**
+ * Saves an owner's edit to their live spot. The name, notes, photos and a big pin move wait for
+ * review in a staged edit while the live spot keeps its own. Everything else goes live straight
+ * away, since an admin couldn't check it from a desk anyway. A staged edit that matches the live
+ * spot again is dropped, so a save with no reviewed changes sends nothing for review.
+ */
+async function stageEdit(
+  ctx: MutationCtx,
+  live: Doc<"spots">,
+  edit: Doc<"spotEdits"> | null,
+  {
+    allowAdminPhotos,
+    types,
+    bustFactor,
+    surface,
+    latitude,
+    longitude,
+    ...reviewed
+  }: Omit<typeof spotFields.type, "visibility">,
+  ownerNote: string | undefined,
+  owner: string,
+) {
+  const lastReviewed = live.reviewedLocation ?? {
+    latitude: live.latitude,
+    longitude: live.longitude,
+  };
+  const location = reviewedMove(lastReviewed, { latitude, longitude });
+  const nudged = !location && (latitude !== live.latitude || longitude !== live.longitude);
+  const factsChanged =
+    nudged ||
+    types.join() !== live.types.join() ||
+    bustFactor !== live.bustFactor ||
+    surface !== live.surface;
+  await ctx.db.patch("spots", live._id, {
+    types,
+    bustFactor,
+    // undefined clears it, as the form omits a surface that was removed.
+    surface,
+    ...(nudged ? { latitude, longitude, reviewedLocation: lastReviewed } : {}),
+    // The form sends consent only for an empty gallery, which may be the draft's rather than
+    // the live one's. Admin uploads also need an empty live gallery and no edit, and approving
+    // rechecks consent against the edit's photos.
+    allowAdminPhotos: allowAdminPhotos === true,
+  });
+  const content = { ...reviewed, name: reviewed.name.trim(), ...(location ? { location } : {}) };
+  const changed = spotEditChanges(live, content).length > 0;
+  // The spot owns its live photos and its draft's. Only photos outside both are new uploads.
+  const owned = new Set([...live.photoIds, ...(edit?.photoIds ?? [])]);
+  const draftPhotos = changed ? content.photoIds : [];
+  const added = draftPhotos.filter((photoId) => !owned.has(photoId));
+  await consumeUploads(ctx, owner, added);
+  await claimPhotos(ctx, added, live._id);
+  // Live photos stay until an edit dropping them is approved; draft-only ones go when dropped.
+  const kept = new Set([...live.photoIds, ...draftPhotos]);
+  await releasePhotos(
+    ctx,
+    (edit?.photoIds ?? []).filter((photoId) => !kept.has(photoId)),
+  );
+  if (!changed && edit) {
+    await ctx.db.delete("spotEdits", edit._id);
+    await syncReviewState(ctx, live._id);
+    return;
+  }
+  // A waiting edit the owner left as it was keeps its place in the queue.
+  if (!changed || (edit?.status === "pending" && sameEdit(edit, content, ownerNote))) {
+    // The live facts changed under any open decision screen, so it must reload first.
+    if (factsChanged) await bumpReviewVersion(ctx, live._id);
+    return;
+  }
+  const now = Date.now();
+  const staged = {
+    spotId: live._id,
+    createdBy: live.createdBy,
+    ...content,
+    status: "pending" as const,
+    submittedAt: now,
+    ...(ownerNote ? { ownerNote } : {}),
+    // A revision keeps the admin's last message, so the next review shows both sides.
+    ...(edit?.feedback ? { feedback: edit.feedback } : {}),
+  };
+  if (edit) {
+    await ctx.db.replace("spotEdits", edit._id, staged);
+  } else {
+    await ctx.db.insert("spotEdits", staged);
+  }
+  await syncReviewState(ctx, live._id, { submissionReason: "edited", lastSubmittedAt: now });
+}
+
+/** Withdraws or discards the owner's staged edit; the live spot stays as it is. */
+export const discardEdit = mutation({
+  args: { spotId: v.id("spots") },
+  handler: async (ctx, { spotId }) => {
+    // Identity only, so someone who lost contribution access can still take their edit back.
+    const { spot } = await requireOwnedSpot(ctx, spotId);
+    if (await discardSpotEdit(ctx, spot)) {
+      await syncReviewState(ctx, spotId);
+    }
+    return null;
+  },
+});
+
 /** One tap from the detail screen; the same transition as editing visibility to public. */
 export const makePublic = mutation({
   args: { id: v.id("spots") },
@@ -647,6 +811,7 @@ export const remove = mutation({
   args: { id: v.id("spots") },
   handler: async (ctx, args) => {
     const { spot } = await requireOwnedSpot(ctx, args.id);
+    await discardSpotEdit(ctx, spot);
     await releasePhotos(ctx, spot.photoIds);
     await clearSpotModeration(ctx, args.id);
     await clearSpotWork(ctx, args.id);
@@ -772,6 +937,10 @@ export const addAdminPhotos = mutation({
     const spot = await ctx.db.get("spots", id);
     if (!spot || spot.deletionRequested) throw new Error("Spot not found.");
     if (!spot.allowAdminPhotos) throw new Error("The contributor has not given photo permission.");
+    // Approving the edit would replace the live photos, so the two can't overlap.
+    if (await spotEditFor(ctx, id)) {
+      throw new Error("The contributor has an edit open. Add photos once it's settled.");
+    }
     if (spot.photoIds.length > 0)
       throw new Error("This spot already has photos. Reopen it to see the latest version.");
     if (

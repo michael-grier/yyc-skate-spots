@@ -31,6 +31,10 @@ function noticeCopy({ kind }: Notice): { headline: string; body?: string } {
       return { headline: "Your spot was removed" };
     case "spot_changes_requested":
       return { headline: "Changes requested" };
+    case "edit_published":
+      return { headline: "Your edit is live", body: "Everyone sees your changes now." };
+    case "edit_sent_back":
+      return { headline: "Edit sent back", body: "Your spot is still live as before." };
     case "report_kept":
       return {
         headline: "We reviewed your report",

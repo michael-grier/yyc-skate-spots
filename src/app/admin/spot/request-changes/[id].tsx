@@ -21,18 +21,50 @@ import { Card } from "@/components/ui/card";
 import { useRevealFieldOnKeyboard } from "@/lib/use-reveal-field-on-keyboard";
 import { colors } from "@/theme/colors";
 
-/** Sends a spot waiting for review back to its owner with a message, instead of removing it. */
+// Sending a new spot back and sending an edit back are the same form with different stakes.
+const COPY = {
+  spot: {
+    title: "Request changes",
+    sentLabel: "CHANGES REQUESTED",
+    sentBody:
+      "No strike added. The contributor gets your message in Updates, and the spot comes back to the queue when they resubmit.",
+    contextLabel: "SENDING BACK",
+    context:
+      "It stays off the map, and the contributor can edit and resubmit it. No strike is added.",
+  },
+  edit: {
+    title: "Send edit back",
+    sentLabel: "EDIT SENT BACK",
+    sentBody:
+      "No strike added. The spot stays live as it was. The contributor gets your message in Updates and can revise or discard the edit.",
+    contextLabel: "SENDING EDIT BACK",
+    context:
+      "It stays live as it is now. The contributor can revise or discard the edit. No strike is added.",
+  },
+};
+
+/**
+ * Sends a spot waiting for review, or an edit to a live one, back to its owner with a message
+ * instead of removing it.
+ */
 export default function AdminRequestChangesScreen() {
   // The version the review screen showed. The form's own query updates live, so deciding on it
   // could land on an edit the admin never looked at.
-  const { id, version } = useLocalSearchParams<{ id: string; version?: string }>();
+  const { id, version, edit } = useLocalSearchParams<{
+    id: string;
+    version?: string;
+    edit?: string;
+  }>();
   const reviewedVersion = version === undefined ? undefined : Number(version);
+  const target = edit === "1" ? "edit" : "spot";
+  const copy = COPY[target];
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const viewer = useQuery(api.moderation.viewer);
   const isAdmin = viewer?.isAdmin === true;
   const spot = useQuery(api.moderation.getSpot, isAdmin ? { id } : "skip");
   const requestChanges = useMutation(api.moderation.requestChanges);
+  const sendEditBack = useMutation(api.moderation.sendEditBack);
   const [message, setMessage] = useState("");
   const { scrollRef, onFieldLayout } = useRevealFieldOnKeyboard();
   const [working, setWorking] = useState(false);
@@ -53,9 +85,7 @@ export default function AdminRequestChangesScreen() {
       >
         <BackIcon size={18} color={colors.ink} />
       </Pressable>
-      <Text className="font-sans-semibold text-[20px] tracking-tight text-ink">
-        Request changes
-      </Text>
+      <Text className="font-sans-semibold text-[20px] tracking-tight text-ink">{copy.title}</Text>
     </View>
   );
 
@@ -69,11 +99,8 @@ export default function AdminRequestChangesScreen() {
     setWorking(true);
     setError(null);
     try {
-      await requestChanges({
-        spotId: spot._id,
-        expectedReviewVersion: reviewedVersion,
-        message: trimmed,
-      });
+      const args = { spotId: spot._id, expectedReviewVersion: reviewedVersion, message: trimmed };
+      await (target === "edit" ? sendEditBack(args) : requestChanges(args));
       setSent(true);
     } catch {
       // Production hides the server's reason, which may be a stale-screen refusal.
@@ -93,13 +120,12 @@ export default function AdminRequestChangesScreen() {
         {header}
         <View className="flex-1 justify-center px-5">
           <Card className="p-5">
-            <Text className="font-sans-medium text-[11px] text-mute">CHANGES REQUESTED</Text>
+            <Text className="font-sans-medium text-[11px] text-mute">{copy.sentLabel}</Text>
             <Text className="mt-2 font-sans-semibold text-[22px] tracking-tight text-ink">
               Sent back
             </Text>
             <Text className="mt-3 font-sans text-[14px] leading-relaxed text-mute">
-              No strike added. The contributor gets your message in Updates, and the spot comes back
-              to the queue when they resubmit.
+              {copy.sentBody}
             </Text>
           </Card>
           <Button
@@ -156,11 +182,12 @@ export default function AdminRequestChangesScreen() {
           }}
         >
           <Card className="border-bust-medium/30 p-4">
-            <Text className="font-sans-medium text-[11px] text-bust-medium">SENDING BACK</Text>
+            <Text className="font-sans-medium text-[11px] text-bust-medium">
+              {copy.contextLabel}
+            </Text>
             <Text className="mt-1 font-sans-semibold text-[18px] text-ink">{spot.name}</Text>
             <Text className="mt-2 font-sans text-[13px] leading-relaxed text-mute">
-              It stays off the map, and the contributor can edit and resubmit it. No strike is
-              added.
+              {copy.context}
             </Text>
           </Card>
 
@@ -176,7 +203,11 @@ export default function AdminRequestChangesScreen() {
                   setError(null);
                 }}
                 maxLength={MAX_CHANGES_MESSAGE_LENGTH}
-                placeholder="What needs to change before it can go on the map?"
+                placeholder={
+                  target === "edit"
+                    ? "What needs to change before this edit can go live?"
+                    : "What needs to change before it can go on the map?"
+                }
                 placeholderTextColor={colors.mute}
                 multiline
                 textAlignVertical="top"

@@ -75,14 +75,17 @@ export function Field({
 export function NameInput({
   value,
   onChange,
+  onFocus,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onFocus?: () => void;
 }) {
   return (
     <TextInput
       value={value}
       onChangeText={onChange}
+      onFocus={onFocus}
       placeholder="What do locals call it?"
       placeholderTextColor={colors.mute}
       accessibilityLabel="Spot name"

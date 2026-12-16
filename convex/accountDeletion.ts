@@ -14,7 +14,7 @@ import { clearSpotModeration, spotModerationFor, syncReviewState } from "./moder
 import { deleteReport } from "./reportPhotos";
 import { profileFor } from "./profileModel";
 import { appleClientId } from "./schema";
-import { releasePhotos, scheduleSpotDeletion } from "./spots";
+import { discardSpotEdit, releasePhotos, scheduleSpotDeletion } from "./spots";
 import { clearSpotWork, deleteSpotWork } from "./spotWorkModel";
 
 const CLERK_API_ORIGIN = "https://api.clerk.com";
@@ -299,6 +299,8 @@ export const cleanupBatch = internalMutation({
       )
       .first();
     if (activeSpot) {
+      // Edits exist only on the owner's own spots, so this also clears all of theirs.
+      await discardSpotEdit(ctx, activeSpot);
       await releasePhotos(ctx, activeSpot.photoIds);
       await clearSpotModeration(ctx, activeSpot._id);
       await clearSpotWork(ctx, activeSpot._id);
