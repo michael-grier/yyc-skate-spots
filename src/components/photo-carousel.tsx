@@ -150,7 +150,9 @@ export function PhotoCarousel({ urls, spotName, variant = "compact", credit }: P
         <Rect width="100%" height="100%" fill="url(#photo-fade)" />
       </Svg>
 
-      {urls.length > 1 ? (
+      {/* The credit chip shares the dots' band and a long name can reach under them. It
+          already says you're in the fix photos, so the dots step aside there. */}
+      {urls.length > 1 && !(credit && activeIndex >= credit.fromIndex) ? (
         <View className="absolute inset-x-0 bottom-6 flex-row justify-center gap-1.5">
           {urls.map((url, i) => (
             <View
