@@ -26,6 +26,7 @@ function renderSheet(
     onChange,
     resultCount: 4,
     hasLocation: true,
+    signedIn: true,
     onRequestLocation: jest.fn(),
     onDone: jest.fn(),
     ...overrides,
@@ -57,6 +58,17 @@ describe("FilterSheet", () => {
     expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_FILTERS, types: ["skate_park"] });
   });
 
+  test("offers favourites only to a signed-in user", async () => {
+    const { onChange, result } = renderSheet(DEFAULT_FILTERS);
+    await result;
+    await fireEvent.press(screen.getByText("Favourites"));
+    expect(onChange).toHaveBeenCalledWith({ ...DEFAULT_FILTERS, favorites: true });
+
+    await result.then((view) => view.unmount());
+    await renderSheet(DEFAULT_FILTERS, { signedIn: false }).result;
+    expect(screen.queryByText("Favourites")).toBeNull();
+  });
+
   test("distance presets are one-of and Any clears the radius", async () => {
     const { onChange, result } = renderSheet({ ...DEFAULT_FILTERS, maxDistanceKm: 5 });
     await result;
@@ -74,6 +86,7 @@ describe("FilterSheet", () => {
       bustFactors: ["low" as const],
       hasPhotos: true,
       needsWork: true,
+      favorites: true,
     };
     const { onChange, result } = renderSheet(active);
     await result;

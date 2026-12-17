@@ -33,6 +33,8 @@ type FilterSheetProps = {
   onChange: (filters: SpotFilters) => void;
   resultCount: number;
   hasLocation: boolean;
+  /** Favourites belong to an account, so signed-out users aren't offered the filter. */
+  signedIn: boolean;
   onRequestLocation: () => void;
   onDone: () => void;
 };
@@ -48,6 +50,7 @@ export function FilterSheet({
   onChange,
   resultCount,
   hasLocation,
+  signedIn,
   onRequestLocation,
   onDone,
 }: FilterSheetProps) {
@@ -146,7 +149,7 @@ export function FilterSheet({
         </View>
 
         <SectionLabel>SHOW ONLY</SectionLabel>
-        <View className="mt-2 flex-row gap-2">
+        <View className="mt-2 flex-row flex-wrap gap-2">
           <Chip
             label="Has photos"
             selected={filters.hasPhotos}
@@ -157,6 +160,13 @@ export function FilterSheet({
             selected={filters.needsWork}
             onPress={() => onChange({ ...filters, needsWork: !filters.needsWork })}
           />
+          {signedIn ? (
+            <Chip
+              label="Favourites"
+              selected={filters.favorites}
+              onPress={() => onChange({ ...filters, favorites: !filters.favorites })}
+            />
+          ) : null}
         </View>
 
         <Button
